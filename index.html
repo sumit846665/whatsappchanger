@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WhatsApp Converter — Client-Side Chat &amp; Media Time-Shifter</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+        </svg>
+      </div>
+      <div>
+        <h1>WhatsApp Converter</h1>
+        <p class="subtitle">100% Client-Side • Zero Upload • Chat, Audio &amp; ZIP Metadata Time-Shifter</p>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <span class="badge badge-secure">Offline Ready</span>
+      <span class="badge badge-info">No Server / Pure JS</span>
+    </div>
+  </header>
+
+  <main class="split-workspace">
+    <!-- LEFT PANEL: UPLOAD & CONTROLS -->
+    <section class="panel panel-left">
+      <div class="panel-header">
+        <h2>1. Upload &amp; Configure</h2>
+        <span class="step-tag">Input ZIP</span>
+      </div>
+
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload WhatsApp Export ZIP">
+        <input type="file" id="zipInput" accept=".zip,application/zip" hidden />
+        <div class="dropzone-icon">
+          <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+        </div>
+        <p class="dropzone-title">Drop WhatsApp Export <code>.zip</code> here</p>
+        <p class="dropzone-sub">or <span class="link-like">browse from device</span></p>
+        <div id="fileInfoPill" class="file-pill hidden"></div>
+      </div>
+      <button id="sampleBtn" type="button" class="btn-secondary">⚡ Load Sample WhatsApp ZIP (1-Click Test)</button>
+
+      <div class="controls-card">
+        <h3>Time-Shift &amp; Cleanup Rules</h3>
+
+        <div class="form-row">
+          <label for="monthsBack">Shift Dates Back (Months)</label>
+          <div class="input-with-unit">
+            <input type="number" id="monthsBack" min="0" max="120" value="2" />
+            <span>months back</span>
+          </div>
+        </div>
+
+        <div class="split-inputs">
+          <div class="form-col">
+            <label for="jitterMin">Random Jitter Min (Days)</label>
+            <input type="number" id="jitterMin" min="-30" max="30" value="-4" />
+          </div>
+          <div class="form-col">
+            <label for="jitterMax">Random Jitter Max (Days)</label>
+            <input type="number" id="jitterMax" min="-30" max="30" value="2" />
+          </div>
+        </div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="preserveOrder" checked />
+          <span class="toggle-text">
+            <strong>Preserve Chronological Order</strong>
+            <small>Randomly jitter each date within range while keeping dates in realistic order &amp; respecting 28/29/30/31-day months.</small>
+          </span>
+        </label>
+
+        <div class="form-row">
+          <label for="dateFormatHint">Chat Date Format</label>
+          <select id="dateFormatHint">
+            <option value="auto" selected>Auto-Detect (DD/MM/YYYY, MM/DD/YY, ISO)</option>
+            <option value="dmy">DD/MM/YYYY (India / Global Android)</option>
+            <option value="mdy">MM/DD/YYYY (US Export)</option>
+          </select>
+        </div>
+
+        <div class="divider"></div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="audioOnlyMode" checked />
+          <span class="toggle-text">
+            <strong>Audio-Only Media Filter</strong>
+            <small>Keep only <code>.txt</code> chat &amp; audio notes (<code>.opus</code>, <code>.m4a</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.aac</code>). Delete all photos, videos, stickers &amp; docs.</small>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="pruneDeletedRefs" />
+          <span class="toggle-text">
+            <strong>Clean Deleted Media Lines in Chat</strong>
+            <small>Unchecked (Recommended): Keep all chat lines intact while still removing non-audio files from the ZIP.</small>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="shiftZipTimestamps" checked />
+          <span class="toggle-text">
+            <strong>Shift Internal ZIP &amp; EXIF Timestamps</strong>
+            <small>Update DOS Modified Date/Time in ZIP headers, plus rewrite JPEG EXIF (<code>DateTimeOriginal</code>, <code>CreateDate</code>, <code>ModifyDate</code>) if photos are kept.</small>
+          </span>
+        </label>
+
+        <div class="divider"></div>
+
+        <h3>Username Replacement (Optional)</h3>
+        <div class="split-inputs">
+          <div class="form-col">
+            <label for="findUser">Find Name</label>
+            <input type="text" id="findUser" placeholder="e.g. Axora" />
+          </div>
+          <div class="form-col">
+            <label for="replaceUser">Replace With</label>
+            <input type="text" id="replaceUser" placeholder="e.g. Ronit" />
+          </div>
+        </div>
+
+        <button id="convertBtn" class="btn-primary" disabled>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"/>
+            <polyline points="1 20 1 14 7 14"/>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+          </svg>
+          Convert &amp; Shift ZIP
+        </button>
+      </div>
+    </section>
+
+    <!-- RIGHT PANEL: OUTPUT, PREVIEW & DOWNLOAD -->
+    <section class="panel panel-right">
+      <div class="panel-header">
+        <h2>2. Converted Output &amp; Preview</h2>
+        <button id="downloadBtn" class="btn-download hidden">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Download Converted ZIP
+        </button>
+      </div>
+
+      <!-- Empty State -->
+      <div id="emptyState" class="empty-state">
+        <div class="empty-art">⚡</div>
+        <h3>Ready to Convert</h3>
+        <p>Upload a WhatsApp export <code>.zip</code> on the left to strip photos/non-audio files, shift all chat &amp; audio dates, update ZIP timestamps, and preview everything live.</p>
+      </div>
+
+      <!-- Results State -->
+      <div id="resultsContainer" class="results-container hidden">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">Kept Files</span>
+            <strong id="statKept" class="stat-val accent">0</strong>
+            <small id="statAudioCount">0 audio + 0 txt</small>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Deleted Media</span>
+            <strong id="statDeleted" class="stat-val danger">0</strong>
+            <small>Photos / Non-audio</small>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Dates Shifted</span>
+            <strong id="statDates" class="stat-val">0</strong>
+            <small id="statDateRange">—</small>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Output Size</span>
+            <strong id="statSize" class="stat-val">0 KB</strong>
+            <small id="statUserReplaced">0 user replacements</small>
+          </div>
+        </div>
+
+        <div class="tabs">
+          <button class="tab active" data-tab="chat">Chat Preview</button>
+          <button class="tab" data-tab="manifest">File Manifest (<span id="manifestCount">0</span>)</button>
+          <button class="tab" data-tab="deleted">Removed Files (<span id="deletedCount">0</span>)</button>
+        </div>
+
+        <div id="tab-chat" class="tab-pane active">
+          <div id="chatPreview" class="chat-preview"></div>
+        </div>
+
+        <div id="tab-manifest" class="tab-pane">
+          <div class="table-wrap">
+            <table class="manifest-table">
+              <thead>
+                <tr>
+                  <th>Original Name</th>
+                  <th>Converted Name</th>
+                  <th>New ZIP Timestamp</th>
+                  <th>Size</th>
+                </tr>
+              </thead>
+              <tbody id="manifestBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="tab-deleted" class="tab-pane">
+          <div id="deletedList" class="deleted-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="converter.js"></script>
+</body>
+</html>
