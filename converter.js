@@ -399,6 +399,61 @@
     };
   }
 
+  function normalizeName(s) {
+    return (s || '').toLowerCase().replace(/[\s_]+/g, ' ').trim();
+  }
+
+  function extractOtherPersonName(txtName, zipName) {
+    const candidates = [txtName || '', zipName || ''];
+    for (const raw of candidates) {
+      const base = raw.split('/').pop().replace(/\.(txt|zip)$/i, '');
+      const m = base.match(/^WhatsApp[\s_]+Chat[\s_]+(?:with|-)\s*(.+)$/i)
+        || base.match(/^WhatsApp[\s_]+Chat[\s_]+with[\s_]+(.+)$/i);
+      if (m && m[1]) {
+        const cleaned = normalizeName(m[1]);
+        if (cleaned) return cleaned;
+      }
+    }
+    return '';
+  }
+
+  function detectSelfSender(text, txtName, zipName) {
+    const otherNorm = extractOtherPersonName(txtName, zipName);
+    const stats = new Map();
+    const senderRe = /^\uFEFF?\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]]+?\]?\s*-\s*([^:]+):\s*(.*)$/gm;
+    let sm;
+    while ((sm = senderRe.exec(text)) !== null) {
+      const sender = sm[1].trim();
+      const body = sm[2];
+      if (!sender) continue;
+      if (!stats.has(sender)) stats.set(sender, { sender, msgCount: 0, audioCount: 0 });
+      const st = stats.get(sender);
+      st.msgCount++;
+      if (/\.(opus|m4a|mp3|ogg|aac|wav|amr|3ga)\b/i.test(body)) {
+        st.audioCount++;
+      }
+    }
+
+    const allSenders = Array.from(stats.values());
+    if (!allSenders.length) return '';
+
+    const sortByBest = (a, b) => (b.audioCount - a.audioCount) || (b.msgCount - a.msgCount);
+
+    if (otherNorm) {
+      const selfCandidates = allSenders.filter((s) => normalizeName(s.sender) !== otherNorm);
+      if (selfCandidates.length > 0) {
+        selfCandidates.sort(sortByBest);
+        return selfCandidates[0].sender;
+      }
+      // Every named sender matched the contact (e.g. our sender was blank "- : ")
+      return '';
+    }
+
+    // Fallback when export filename doesn't specify "WhatsApp Chat with <Name>"
+    allSenders.sort(sortByBest);
+    return allSenders[0].sender;
+  }
+
   function shiftMediaFilename(name, monthsBack, dateMap = null) {
     const slashIdx = name.lastIndexOf('/');
     const dir = slashIdx >= 0 ? name.slice(0, slashIdx + 1) : '';
@@ -538,6 +593,7 @@
   const shiftZipTimestamps = document.getElementById('shiftZipTimestamps');
   const findUserInput = document.getElementById('findUser');
   const replaceUserInput = document.getElementById('replaceUser');
+  const customZipNameInput = document.getElementById('customZipName');
   const convertBtn = document.getElementById('convertBtn');
   const sampleBtn = document.getElementById('sampleBtn');
   const downloadBtn = document.getElementById('downloadBtn');
@@ -638,6 +694,7 @@
       const shiftZipDt = shiftZipTimestamps.checked;
       const findUser = findUserInput.value.trim();
       const replaceUser = replaceUserInput.value.trim();
+      const customZipName = customZipNameInput.value.trim().replace(/\.zip$/i, '');
 
       const keptEntries = [];
       const deletedNames = new Set();
@@ -649,8 +706,7 @@
       let userReplacedCount = 0;
       const shiftedDatesSet = new Set();
       let previewChatText = '';
-      let detectedAudioSender = '';
-      let detectedFirstSender = '';
+      let detectedSelfSender = '';
       let lastFormatInfo = null;
 
       // Pass 1: Determine kept vs deleted files & collect all unique dates
@@ -794,16 +850,9 @@
           previewChatText = text;
           outData = textEncoder.encode(text);
 
-          // Detect audio sender (or first sender) for <Username>.zip naming
-          const senderRe = /^\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]]+?\]?\s*-\s*([^:]+):\s*(.*)$/gm;
-          let sm;
-          while ((sm = senderRe.exec(text)) !== null) {
-            const sender = sm[1].trim();
-            const body = sm[2];
-            if (!detectedFirstSender) detectedFirstSender = sender;
-            if (!detectedAudioSender && /\.(opus|m4a|mp3|ogg|aac|wav|amr|3ga)\b/i.test(body)) {
-              detectedAudioSender = sender;
-            }
+          // Detect OUR sender name (excludes contact name from "WhatsApp Chat with <Name>")
+          if (!detectedSelfSender) {
+            detectedSelfSender = detectSelfSender(text, entry.name, loadedFile.name);
           }
         } else {
           if (shiftZipDt && (ext === 'jpg' || ext === 'jpeg')) {
@@ -831,7 +880,7 @@
 
       convertedBlob = await buildZip(keptEntries);
       const baseZipName = loadedFile.name.replace(/\.zip$/i, '');
-      const rawOwnerName = replaceUser || detectedAudioSender || detectedFirstSender || baseZipName;
+      const rawOwnerName = customZipName || replaceUser || detectedSelfSender || baseZipName;
       const safeOwnerName = rawOwnerName.replace(/[\\/:*?"<>|]+/g, '_').trim() || baseZipName;
       convertedFileName = `${safeOwnerName}.zip`;
 
