@@ -1248,27 +1248,55 @@ select:focus {
   function buildDateMapping(uniqueDates, monthsBack, jitterMin, jitterMax, preserveOrder) {
     const sorted = Array.from(uniqueDates.values()).sort((a, b) => dateToUtcMs(a) - dateToUtcMs(b));
     const map = new Map();
+    const now = new Date();
+    const todayMs = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const ONE_DAY_MS = 86400000;
     let prevMs = -Infinity;
 
     for (const d of sorted) {
-      let jitter = randomInt(jitterMin, jitterMax);
-      let shifted = shiftCalendarDate(d.year, d.month, d.day, monthsBack, jitter);
+      const origMs = dateToUtcMs(d);
+      // Hard ceiling: NEVER allow a future date, NEVER exceed original year,
+      // and when monthsBack > 0 NEVER allow shifted date >= original date.
+      const maxAllowedMs = monthsBack > 0
+        ? Math.min(origMs - ONE_DAY_MS, todayMs)
+        : Math.min(origMs, todayMs);
+
+      const clampToAllowed = (cand) => {
+        let ms = dateToUtcMs(cand);
+        if (ms > maxAllowedMs || cand.year > d.year) {
+          ms = Math.min(maxAllowedMs, Date.UTC(d.year, 11, 31));
+        }
+        const dt = new Date(ms);
+        return {
+          year: dt.getUTCFullYear(),
+          month: dt.getUTCMonth() + 1,
+          day: dt.getUTCDate(),
+        };
+      };
+
+      const lo = Math.min(jitterMin, jitterMax);
+      const hi = Math.max(jitterMin, jitterMax);
+      let shifted = clampToAllowed(shiftCalendarDate(d.year, d.month, d.day, monthsBack, randomInt(lo, hi)));
 
       if (preserveOrder && dateToUtcMs(shifted) < prevMs) {
-        // Find valid jitter options that keep chronological order
         const valid = [];
-        for (let j = Math.min(jitterMin, jitterMax); j <= Math.max(jitterMin, jitterMax); j++) {
-          const cand = shiftCalendarDate(d.year, d.month, d.day, monthsBack, j);
-          if (dateToUtcMs(cand) >= prevMs) valid.push(cand);
+        for (let j = lo; j <= hi; j++) {
+          const cand = clampToAllowed(shiftCalendarDate(d.year, d.month, d.day, monthsBack, j));
+          const cms = dateToUtcMs(cand);
+          if (cms >= prevMs && cms <= maxAllowedMs && cand.year <= d.year) {
+            valid.push(cand);
+          }
         }
         if (valid.length > 0) {
           shifted = valid[Math.floor(Math.random() * valid.length)];
         } else {
-          const prevDate = new Date(prevMs);
+          // Keep chronological without ever exceeding maxAllowedMs or original year
+          const safeMs = Math.min(prevMs, maxAllowedMs, Date.UTC(d.year, 11, 31));
+          const safeDt = new Date(safeMs);
           shifted = {
-            year: prevDate.getUTCFullYear(),
-            month: prevDate.getUTCMonth() + 1,
-            day: prevDate.getUTCDate(),
+            year: safeDt.getUTCFullYear(),
+            month: safeDt.getUTCMonth() + 1,
+            day: safeDt.getUTCDate(),
           };
         }
       }
@@ -1279,7 +1307,7 @@ select:focus {
     return map;
   }
 
-  const HEADER_LINE_RE = /^(\uFEFF?\[?)(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?=,\s+\d{1,2}:\d{2})/gm;
+  const HEADER_LINE_RE = /^([\uFEFF\u200E\u200F]*\[?)(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?=,\s+\d{1,2}:\d{2})/gm;
 
   function detectDateOrder(text, hint) {
     let dmyImpossible = 0; // second part > 12 => impossible in DMY, must be MDY
@@ -1294,7 +1322,7 @@ select:focus {
     const lines = text.split(/\r?\n/);
     let prevDmy = -Infinity;
     let prevMdy = -Infinity;
-    const lineHdr = /^\uFEFF?\[?(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s+\d{1,2}:\d{2}(.*)$/;
+    const lineHdr = /^[\uFEFF\u200E\u200F]*\[?(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s+\d{1,2}:\d{2}(.*)$/;
 
     for (const line of lines) {
       const m = line.match(lineHdr);
@@ -1367,6 +1395,14 @@ select:focus {
           reason: `Auto-corrected DD/MM → MM/DD (${dmyImpossible} message date(s) had month > 12).`,
         };
       }
+      if (mdyFilenameMatches > dmyFilenameMatches && mdyImpossible === 0) {
+        return {
+          order: 'mdy',
+          padZero,
+          autoCorrected: true,
+          reason: `Auto-corrected DD/MM → MM/DD (matched attached media filename date).`,
+        };
+      }
       return { order: 'dmy', padZero, autoCorrected: false, reason: 'Manual: DD/MM' };
     }
     if (hint === 'mdy') {
@@ -1376,6 +1412,14 @@ select:focus {
           padZero,
           autoCorrected: true,
           reason: `Auto-corrected MM/DD → DD/MM (${mdyImpossible} message date(s) had month > 12).`,
+        };
+      }
+      if (dmyFilenameMatches > mdyFilenameMatches && dmyImpossible === 0) {
+        return {
+          order: 'dmy',
+          padZero,
+          autoCorrected: true,
+          reason: `Auto-corrected MM/DD → DD/MM (matched attached media filename date).`,
         };
       }
       return { order: 'mdy', padZero, autoCorrected: false, reason: 'Manual: MM/DD' };
@@ -1409,7 +1453,7 @@ select:focus {
   function detectSelfSender(text, txtName, zipName) {
     const otherNorm = extractOtherPersonName(txtName, zipName);
     const stats = new Map();
-    const senderRe = /^\uFEFF?\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]]+?\]?\s*-\s*([^:]+):\s*(.*)$/gm;
+    const senderRe = /^[\uFEFF\u200E\u200F]*\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?\]?\s*-\s*([^:\r\n]+?):\s+(.*)$/gm;
     let sm;
     while ((sm = senderRe.exec(text)) !== null) {
       const sender = sm[1].trim();
@@ -1695,6 +1739,7 @@ select:focus {
       let userReplacedCount = 0;
       const shiftedDatesSet = new Set();
       let previewChatText = '';
+      let previewTxtName = '';
       let detectedSelfSender = '';
       let lastFormatInfo = null;
 
@@ -1837,6 +1882,7 @@ select:focus {
           }
 
           previewChatText = text;
+          previewTxtName = entry.name;
           outData = textEncoder.encode(text);
 
           // Detect OUR sender name (excludes contact name from "WhatsApp Chat with <Name>")
@@ -1903,7 +1949,9 @@ select:focus {
       document.getElementById('manifestCount').textContent = manifestRows.length;
       document.getElementById('deletedCount').textContent = deletedNames.size;
 
-      renderChatPreview(previewChatText);
+      const previewSelfSender = replaceUser || detectedSelfSender;
+      const previewOtherNorm = extractOtherPersonName(previewTxtName, loadedFile.name);
+      renderChatPreview(previewChatText, previewSelfSender, previewOtherNorm);
       renderManifest(manifestRows);
       renderDeleted(Array.from(deletedNames));
     } catch (err) {
@@ -1929,25 +1977,38 @@ select:focus {
   });
 
   // --- Renderers ---
-  function renderChatPreview(text) {
+  function renderChatPreview(text, selfSender = '', otherPersonNorm = '') {
     chatPreview.innerHTML = '';
     if (!text) {
       chatPreview.innerHTML = '<div class="chat-system">No .txt chat file found in ZIP.</div>';
       return;
     }
     const lines = text.split(/\r?\n/).slice(0, 250);
-    const msgRe = /^\[?(\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]]+?)\]?\s*-\s*([^:]+):\s*(.*)$/;
-    const sysRe = /^\[?(\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]]+?)\]?\s*-\s*(.*)$/;
-    let firstSender = null;
+    const msgRe = /^[\uFEFF\u200E\u200F]*\[?(\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?)\]?\s*-\s*([^:\r\n]+?):\s+(.*)$/;
+    const sysRe = /^[\uFEFF\u200E\u200F]*\[?(\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?)\]?\s*-\s*(.*)$/;
+    const selfNorm = normalizeName(selfSender);
+    let fallbackSender = null;
 
     for (const line of lines) {
       if (!line.trim()) continue;
       const m = line.match(msgRe);
       if (m) {
-        const [, time, sender, body] = m;
-        if (!firstSender) firstSender = sender;
+        const [, time, rawSender, body] = m;
+        const sender = rawSender.trim();
+        const senderNorm = normalizeName(sender);
+
+        let isSelf = false;
+        if (selfNorm) {
+          isSelf = senderNorm === selfNorm;
+        } else if (otherPersonNorm) {
+          isSelf = senderNorm !== otherPersonNorm;
+        } else {
+          if (!fallbackSender) fallbackSender = sender;
+          isSelf = sender === fallbackSender;
+        }
+
         const bubble = document.createElement('div');
-        bubble.className = `chat-bubble${sender === firstSender ? ' alt' : ''}`;
+        bubble.className = `chat-bubble${isSelf ? ' alt' : ''}`;
 
         const meta = document.createElement('div');
         meta.className = 'chat-meta';
@@ -1960,7 +2021,7 @@ select:focus {
         meta.append(sSpan, tSpan);
 
         const bodyEl = document.createElement('div');
-        if (/\.(opus|m4a|mp3|ogg|aac|wav)\b/i.test(body)) {
+        if (/\.(opus|m4a|mp3|ogg|aac|wav|amr|3ga)\b/i.test(body)) {
           const pill = document.createElement('span');
           pill.className = 'audio-pill';
           pill.textContent = `🎙️ ${body}`;
