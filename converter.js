@@ -639,7 +639,6 @@
   const replaceUserInput = document.getElementById('replaceUser');
   const customZipNameInput = document.getElementById('customZipName');
   const convertBtn = document.getElementById('convertBtn');
-  const sampleBtn = document.getElementById('sampleBtn');
   const downloadBtn = document.getElementById('downloadBtn');
 
   const emptyState = document.getElementById('emptyState');
@@ -684,28 +683,6 @@
     e.preventDefault();
     dropzone.classList.remove('dragover');
     if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
-  });
-
-  // --- Built-in Sample ZIP Generator ---
-  sampleBtn.addEventListener('click', async () => {
-    const sampleChat = [
-      '15/11/2026, 8:49 pm - Messages and calls are end-to-end encrypted.',
-      '15/11/2026, 8:49 pm - Axora: hi',
-      '11/12/2026, 1:22 pm - Axora: PTT-20261211-WA0004.opus (file attached)',
-      '12/12/2026, 4:10 pm - Sumit: Please check this update.',
-      '14/12/2026, 10:15 pm - Axora: IMG-20261214-WA0004.jpg (file attached)',
-    ].join('\n');
-    const tinyJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xd2, 0xcf, 0x20, 0xff, 0xd9]);
-    const dummyOpus = textEncoder.encode('OggS\x00\x02OpusHeadWhatsAppSampleAudio');
-    const dt = { year: 2026, month: 12, day: 14, hour: 22, minute: 54, second: 12 };
-    const blob = await buildZip([
-      { name: 'WhatsApp Chat with Sample.txt', dateTime: dt, data: textEncoder.encode(sampleChat) },
-      { name: 'PTT-20261211-WA0004.opus', dateTime: dt, data: dummyOpus },
-      { name: 'IMG-20261214-WA0004.jpg', dateTime: dt, data: tinyJpg },
-    ]);
-    const file = new File([blob], 'WhatsApp_Sample_Export.zip', { type: 'application/zip' });
-    handleFile(file);
-    convertBtn.click();
   });
 
   // --- Tabs ---
