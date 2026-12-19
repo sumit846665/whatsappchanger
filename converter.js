@@ -226,11 +226,17 @@
   }
 
   function shiftCalendarDate(year, month, day, monthsBack, jitterDays = 0) {
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      throw new Error(`Invalid month (${month}) detected in date ${year}-${month}-${day}. Please check the chat date format (DD/MM vs MM/DD).`);
+    }
+    const maxInputDay = daysInMonth(year, month);
+    const safeDay = Math.min(Math.max(1, day), maxInputDay);
+
     const totalMonths = year * 12 + (month - 1) - monthsBack;
     const baseYear = Math.floor(totalMonths / 12);
     const baseMonth = ((totalMonths % 12) + 12) % 12 + 1;
     const maxDay = daysInMonth(baseYear, baseMonth);
-    const clampedDay = Math.min(day, maxDay);
+    const clampedDay = Math.min(safeDay, maxDay);
 
     const utc = new Date(Date.UTC(baseYear, baseMonth - 1, clampedDay + jitterDays));
     const finalYear = utc.getUTCFullYear();
@@ -284,17 +290,113 @@
     return map;
   }
 
+  const HEADER_LINE_RE = /^(\uFEFF?\[?)(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?=,\s+\d{1,2}:\d{2})/gm;
+
   function detectDateOrder(text, hint) {
-    if (hint === 'dmy' || hint === 'mdy') return hint;
-    const re = /^\[?(\d{1,2})\/(\d{1,2})\/(\d{2,4})/gm;
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      const a = parseInt(m[1], 10);
-      const b = parseInt(m[2], 10);
-      if (a > 12) return 'dmy';
-      if (b > 12) return 'mdy';
+    let dmyImpossible = 0; // second part > 12 => impossible in DMY, must be MDY
+    let mdyImpossible = 0; // first part > 12 => impossible in MDY, must be DMY
+    let dmyFilenameMatches = 0;
+    let mdyFilenameMatches = 0;
+    let dmyMonotonicScore = 0;
+    let mdyMonotonicScore = 0;
+    let zeroPadVotes = 0;
+    let noPadVotes = 0;
+
+    const lines = text.split(/\r?\n/);
+    let prevDmy = -Infinity;
+    let prevMdy = -Infinity;
+    const lineHdr = /^\uFEFF?\[?(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s+\d{1,2}:\d{2}(.*)$/;
+
+    for (const line of lines) {
+      const m = line.match(lineHdr);
+      if (!m) continue;
+      const p1 = m[1];
+      const p2 = m[2];
+      const a = parseInt(p1, 10);
+      const b = parseInt(p2, 10);
+      const yr = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
+      const rest = m[4] || '';
+
+      if (a < 10) {
+        if (p1.length === 2 && p1.startsWith('0')) zeroPadVotes++;
+        else noPadVotes++;
+      }
+      if (b < 10) {
+        if (p2.length === 2 && p2.startsWith('0')) zeroPadVotes++;
+        else noPadVotes++;
+      }
+
+      if (b > 12) dmyImpossible++;
+      if (a > 12) mdyImpossible++;
+
+      // Cross-check with attached media filename YYYYMMDD on the same line
+      const fn = rest.match(/\b[A-Z]{2,5}-(\d{4})(\d{2})(\d{2})-WA\d+\.[a-zA-Z0-9]+\b/);
+      if (fn) {
+        const fy = parseInt(fn[1], 10);
+        const fm = parseInt(fn[2], 10);
+        const fd = parseInt(fn[3], 10);
+        if (fy === yr && fm === a && fd === b) mdyFilenameMatches++;
+        if (fy === yr && fm === b && fd === a) dmyFilenameMatches++;
+      }
+
+      // Chronological monotonicity + calendar validity check
+      if (b >= 1 && b <= 12 && a >= 1 && a <= daysInMonth(yr, b)) {
+        const ms = Date.UTC(yr, b - 1, a);
+        if (ms >= prevDmy) dmyMonotonicScore++;
+        prevDmy = ms;
+      } else {
+        dmyMonotonicScore -= 2;
+      }
+      if (a >= 1 && a <= 12 && b >= 1 && b <= daysInMonth(yr, a)) {
+        const ms = Date.UTC(yr, a - 1, b);
+        if (ms >= prevMdy) mdyMonotonicScore++;
+        prevMdy = ms;
+      } else {
+        mdyMonotonicScore -= 2;
+      }
     }
-    return 'dmy';
+
+    const padZero = zeroPadVotes > noPadVotes;
+
+    let detected = 'dmy';
+    if (dmyImpossible > 0 && mdyImpossible === 0) {
+      detected = 'mdy';
+    } else if (mdyImpossible > 0 && dmyImpossible === 0) {
+      detected = 'dmy';
+    } else if (mdyFilenameMatches !== dmyFilenameMatches) {
+      detected = mdyFilenameMatches > dmyFilenameMatches ? 'mdy' : 'dmy';
+    } else if (mdyMonotonicScore !== dmyMonotonicScore) {
+      detected = mdyMonotonicScore > dmyMonotonicScore ? 'mdy' : 'dmy';
+    }
+
+    if (hint === 'dmy') {
+      if (dmyImpossible > 0 && mdyImpossible === 0) {
+        return {
+          order: 'mdy',
+          padZero,
+          autoCorrected: true,
+          reason: `Auto-corrected DD/MM → MM/DD (${dmyImpossible} message date(s) had month > 12).`,
+        };
+      }
+      return { order: 'dmy', padZero, autoCorrected: false, reason: 'Manual: DD/MM' };
+    }
+    if (hint === 'mdy') {
+      if (mdyImpossible > 0 && dmyImpossible === 0) {
+        return {
+          order: 'dmy',
+          padZero,
+          autoCorrected: true,
+          reason: `Auto-corrected MM/DD → DD/MM (${mdyImpossible} message date(s) had month > 12).`,
+        };
+      }
+      return { order: 'mdy', padZero, autoCorrected: false, reason: 'Manual: MM/DD' };
+    }
+    return {
+      order: detected,
+      padZero,
+      autoCorrected: false,
+      reason: `Auto-detected format: ${detected === 'mdy' ? 'MM/DD (US Export)' : 'DD/MM (India / Global)'}`,
+    };
   }
 
   function shiftMediaFilename(name, monthsBack, dateMap = null) {
@@ -442,6 +544,7 @@
 
   const emptyState = document.getElementById('emptyState');
   const resultsContainer = document.getElementById('resultsContainer');
+  const formatNotice = document.getElementById('formatNotice');
   const chatPreview = document.getElementById('chatPreview');
   const manifestBody = document.getElementById('manifestBody');
   const deletedList = document.getElementById('deletedList');
@@ -519,7 +622,7 @@
   convertBtn.addEventListener('click', async () => {
     if (!loadedFile) return;
     convertBtn.disabled = true;
-    const origText = convertBtn.textContent;
+    const origHtml = convertBtn.innerHTML;
     convertBtn.textContent = 'Converting...';
 
     try {
@@ -548,11 +651,14 @@
       let previewChatText = '';
       let detectedAudioSender = '';
       let detectedFirstSender = '';
+      let lastFormatInfo = null;
 
       // Pass 1: Determine kept vs deleted files & collect all unique dates
       const rawKept = [];
       const uniqueDates = new Map();
+      const txtFormatMap = new Map();
       const addUniqueDate = (y, m, d) => {
+        if (!Number.isInteger(m) || m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) return;
         const k = dateKey(y, m, d);
         if (!uniqueDates.has(k)) uniqueDates.set(k, { year: y, month: m, day: d });
       };
@@ -576,14 +682,16 @@
         }
         if (isTxt) {
           const text = textDecoder.decode(entry.data);
-          const order = detectDateOrder(text, dateFormatHint.value);
-          const lineRe = /^\[?(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?=[, \]])/gm;
+          const fmtInfo = detectDateOrder(text, dateFormatHint.value);
+          txtFormatMap.set(entry.name, fmtInfo);
+          lastFormatInfo = fmtInfo;
+          const lineRe = new RegExp(HEADER_LINE_RE.source, 'gm');
           let lm;
           while ((lm = lineRe.exec(text)) !== null) {
-            const a = parseInt(lm[1], 10), b = parseInt(lm[2], 10);
-            const fullYear = lm[3].length === 2 ? 2000 + parseInt(lm[3], 10) : parseInt(lm[3], 10);
-            const month = order === 'mdy' ? a : b;
-            const day = order === 'mdy' ? b : a;
+            const a = parseInt(lm[2], 10), b = parseInt(lm[3], 10);
+            const fullYear = lm[4].length === 2 ? 2000 + parseInt(lm[4], 10) : parseInt(lm[4], 10);
+            const month = fmtInfo.order === 'mdy' ? a : b;
+            const day = fmtInfo.order === 'mdy' ? b : a;
             addUniqueDate(fullYear, month, day);
           }
           const refRe = /\b[A-Z]{2,5}-(\d{4})(\d{2})(\d{2})-WA\d+\.[a-zA-Z0-9]+\b/g;
@@ -621,7 +729,8 @@
         if (isTxt) {
           txtCount++;
           let text = textDecoder.decode(entry.data);
-          const order = detectDateOrder(text, dateFormatHint.value);
+          const fmtInfo = txtFormatMap.get(entry.name) || detectDateOrder(text, dateFormatHint.value);
+          const { order, padZero } = fmtInfo;
 
           // Optionally remove lines referencing deleted media
           if (pruneRefs && deletedNames.size > 0) {
@@ -640,10 +749,10 @@
             text = filtered.join('\n');
           }
 
-          // Shift line-start dates: DD/MM/YYYY or MM/DD/YYYY or [DD/MM/YY, ...]
+          // Shift line-start WhatsApp message header dates ONLY (supports BOM, [brackets], M/D/YY, DD/MM/YYYY)
           text = text.replace(
-            /^(\[?)(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?=[, \]])/gm,
-            (_, bracket, p1, p2, yr) => {
+            new RegExp(HEADER_LINE_RE.source, 'gm'),
+            (_, prefix, p1, p2, yr) => {
               const a = parseInt(p1, 10);
               const b = parseInt(p2, 10);
               const fullYear = yr.length === 2 ? 2000 + parseInt(yr, 10) : parseInt(yr, 10);
@@ -652,13 +761,13 @@
               const nd = dateMap.get(dateKey(fullYear, month, day))
                 || shiftCalendarDate(fullYear, month, day, monthsBack);
               datesShiftedCount++;
-              const p = (n) => String(n).padStart(2, '0');
+              const fmtPart = (n) => padZero ? String(n).padStart(2, '0') : String(n);
               const outYr = yr.length === 2 ? String(nd.year).slice(-2) : String(nd.year);
               const formatted = order === 'mdy'
-                ? `${p(nd.month)}/${p(nd.day)}/${outYr}`
-                : `${p(nd.day)}/${p(nd.month)}/${outYr}`;
+                ? `${fmtPart(nd.month)}/${fmtPart(nd.day)}/${outYr}`
+                : `${fmtPart(nd.day)}/${fmtPart(nd.month)}/${outYr}`;
               shiftedDatesSet.add(formatted);
-              return `${bracket}${formatted}`;
+              return `${prefix}${formatted}`;
             }
           );
 
@@ -732,6 +841,16 @@
       downloadBtn.classList.remove('hidden');
       downloadBtn.lastChild.textContent = ` Download ${convertedFileName}`;
 
+      if (lastFormatInfo && lastFormatInfo.reason) {
+        formatNotice.textContent = lastFormatInfo.autoCorrected
+          ? `⚠️ ${lastFormatInfo.reason}`
+          : `✓ ${lastFormatInfo.reason}`;
+        formatNotice.classList.toggle('warn', !!lastFormatInfo.autoCorrected);
+        formatNotice.classList.remove('hidden');
+      } else {
+        formatNotice.classList.add('hidden');
+      }
+
       document.getElementById('statKept').textContent = keptEntries.length;
       document.getElementById('statAudioCount').textContent = `${audioCount} audio + ${txtCount} txt`;
       document.getElementById('statDeleted').textContent = deletedNames.size;
@@ -754,7 +873,7 @@
       console.error(err);
     } finally {
       convertBtn.disabled = false;
-      convertBtn.innerHTML = origText;
+      convertBtn.innerHTML = origHtml;
     }
   });
 

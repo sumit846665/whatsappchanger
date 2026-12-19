@@ -399,6 +399,22 @@ select:focus {
   margin-left: 6px;
 }
 
+.format-notice {
+  background: var(--accent-soft);
+  border: 1px solid rgba(0, 168, 132, 0.35);
+  color: var(--accent-hover);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.format-notice.warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
 /* Mobile & Tablet Responsive */
 @media (max-width: 768px) {
   .topbar {
