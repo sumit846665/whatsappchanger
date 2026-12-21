@@ -90,8 +90,8 @@
         <label class="toggle-row">
           <input type="checkbox" id="audioOnlyMode" checked />
           <span class="toggle-text">
-            <strong>Audio-Only Media Filter</strong>
-            <small>Keep only <code>.txt</code> chat &amp; audio notes (<code>.opus</code>, <code>.m4a</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.aac</code>). Delete all photos, videos, stickers &amp; docs.</small>
+            <strong>ZIP: Keep Only .txt &amp; Audio</strong>
+            <small>Output ZIP mein sirf <code>.txt</code> chat &amp; audio (<code>.opus</code>, <code>.m4a</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.aac</code>, <code>.wav</code>) rakhta hai. Photos, videos &amp; docs ZIP se delete ho jaate hain.</small>
           </span>
         </label>
 
@@ -99,15 +99,15 @@
           <input type="checkbox" id="pruneDeletedRefs" />
           <span class="toggle-text">
             <strong>Clean Deleted Media Lines in Chat</strong>
-            <small>Unchecked (Recommended): Keep all chat lines intact while still removing non-audio files from the ZIP.</small>
+            <small>Unchecked (Default): Full chat <code>.txt</code> intact rahega — photos/videos/docs sirf ZIP se hatenge.</small>
           </span>
         </label>
 
         <label class="toggle-row">
           <input type="checkbox" id="shiftZipTimestamps" checked />
           <span class="toggle-text">
-            <strong>Shift Internal ZIP &amp; EXIF Timestamps</strong>
-            <small>Update DOS Modified Date/Time in ZIP headers, plus rewrite JPEG EXIF (<code>DateTimeOriginal</code>, <code>CreateDate</code>, <code>ModifyDate</code>) if photos are kept.</small>
+            <strong>Shift EXIF, Video, Audio &amp; ZIP Metadata</strong>
+            <small>Updates JPEG EXIF (<code>DateTimeOriginal</code>, <code>CreateDate</code>, <code>ModifyDate</code>), MP4/MOV/M4A/3GP (<code>mvhd/tkhd/mdhd</code>), Opus/OGG <code>DATE</code> tag &amp; ZIP headers (exact chat time synced).</small>
           </span>
         </label>
 

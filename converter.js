@@ -732,6 +732,194 @@
     return merged;
   }
 
+  // --- Ogg CRC32 (non-reflected polynomial 0x04c11db7, init 0, xorout 0) ---
+  const OGG_CRC_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let r = i << 24;
+      for (let j = 0; j < 8; j++) {
+        r = (r & 0x80000000) ? ((r << 1) ^ 0x04c11db7) : (r << 1);
+      }
+      tbl[i] = r >>> 0;
+    }
+    return tbl;
+  })();
+
+  function oggCrc32(bytes) {
+    let crc = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = ((crc << 8) ^ OGG_CRC_TABLE[((crc >>> 24) ^ bytes[i]) & 0xff]) >>> 0;
+    }
+    return crc >>> 0;
+  }
+
+  function getTzOffsetStr() {
+    const offMin = -new Date().getTimezoneOffset();
+    const sign = offMin >= 0 ? '+' : '-';
+    const abs = Math.abs(offMin);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${sign}${p2(Math.floor(abs / 60))}:${p2(abs % 60)}`;
+  }
+
+  // --- Pure-JS Ogg OpusTags DATE Metadata Updater ---
+  function updateOggOpusDate(oggBytes, dt) {
+    // Verify OggS magic and locate Page 0 (OpusHead) -> Page 1 (OpusTags)
+    if (oggBytes.length < 64) return { data: oggBytes, updated: false };
+    const isOgg = (pos) =>
+      pos + 27 <= oggBytes.length &&
+      oggBytes[pos] === 0x4f && oggBytes[pos + 1] === 0x67 &&
+      oggBytes[pos + 2] === 0x67 && oggBytes[pos + 3] === 0x53;
+    if (!isOgg(0)) return { data: oggBytes, updated: false };
+
+    const p0Segs = oggBytes[26];
+    if (27 + p0Segs > oggBytes.length) return { data: oggBytes, updated: false };
+    let p0BodyLen = 0;
+    for (let i = 0; i < p0Segs; i++) p0BodyLen += oggBytes[27 + i];
+    const p1Start = 27 + p0Segs + p0BodyLen;
+    if (!isOgg(p1Start)) return { data: oggBytes, updated: false };
+
+    const p1HeaderType = oggBytes[p1Start + 5];
+    if (p1HeaderType & 0x01) return { data: oggBytes, updated: false }; // continued packet
+    const p1Segs = oggBytes[p1Start + 26];
+    if (p1Start + 27 + p1Segs > oggBytes.length) return { data: oggBytes, updated: false };
+
+    // Ensure Page 1 is a single complete packet
+    let p1BodyLen = 0;
+    for (let i = 0; i < p1Segs; i++) {
+      const lace = oggBytes[p1Start + 27 + i];
+      p1BodyLen += lace;
+      if (i < p1Segs - 1 && lace < 255) return { data: oggBytes, updated: false };
+      if (i === p1Segs - 1 && lace === 255) return { data: oggBytes, updated: false };
+    }
+    const p1BodyStart = p1Start + 27 + p1Segs;
+    const p1End = p1BodyStart + p1BodyLen;
+    if (p1End > oggBytes.length || p1BodyLen < 16) return { data: oggBytes, updated: false };
+
+    const body = oggBytes.subarray(p1BodyStart, p1End);
+    const sig = textDecoder.decode(body.subarray(0, 8));
+    if (sig !== 'OpusTags') return { data: oggBytes, updated: false };
+
+    const bdv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const vendorLen = bdv.getUint32(8, true);
+    if (12 + vendorLen + 4 > body.length) return { data: oggBytes, updated: false };
+    const vendorBytes = body.subarray(12, 12 + vendorLen);
+    let pos = 12 + vendorLen;
+    const commentCount = bdv.getUint32(pos, true); pos += 4;
+
+    const comments = [];
+    for (let i = 0; i < commentCount; i++) {
+      if (pos + 4 > body.length) return { data: oggBytes, updated: false };
+      const cLen = bdv.getUint32(pos, true); pos += 4;
+      if (pos + cLen > body.length) return { data: oggBytes, updated: false };
+      const cStr = textDecoder.decode(body.subarray(pos, pos + cLen));
+      pos += cLen;
+      if (!/^(DATE|CREATION_TIME)=/i.test(cStr)) {
+        comments.push(cStr);
+      }
+    }
+
+    const p2 = (n) => String(n).padStart(2, '0');
+    const isoDate = `${dt.year}-${p2(dt.month)}-${p2(dt.day)}T${p2(dt.hour)}:${p2(dt.minute)}:${p2(dt.second)}${getTzOffsetStr()}`;
+    comments.push(`DATE=${isoDate}`);
+    const encodedComments = comments.map((s) => textEncoder.encode(s));
+
+    // Rebuild OpusTags packet
+    const newBodyLen = 8 + 4 + vendorBytes.length + 4 + encodedComments.reduce((s, c) => s + 4 + c.length, 0);
+    const newBody = new Uint8Array(newBodyLen);
+    const ndv = new DataView(newBody.buffer);
+    newBody.set(textEncoder.encode('OpusTags'), 0);
+    ndv.setUint32(8, vendorBytes.length, true);
+    newBody.set(vendorBytes, 12);
+    let wp = 12 + vendorBytes.length;
+    ndv.setUint32(wp, encodedComments.length, true); wp += 4;
+    for (const cb of encodedComments) {
+      ndv.setUint32(wp, cb.length, true); wp += 4;
+      newBody.set(cb, wp); wp += cb.length;
+    }
+
+    // Build Ogg lacing table for newBody
+    const lacing = [];
+    let rem = newBody.length;
+    while (rem >= 255) {
+      lacing.push(255);
+      rem -= 255;
+    }
+    lacing.push(rem);
+    if (lacing.length > 255) return { data: oggBytes, updated: false };
+
+    const newPageLen = 27 + lacing.length + newBody.length;
+    const newPage = new Uint8Array(newPageLen);
+    newPage.set(oggBytes.subarray(p1Start, p1Start + 22), 0); // copy OggS..seq
+    newPage[22] = 0; newPage[23] = 0; newPage[24] = 0; newPage[25] = 0; // zero CRC
+    newPage[26] = lacing.length;
+    for (let i = 0; i < lacing.length; i++) newPage[27 + i] = lacing[i];
+    newPage.set(newBody, 27 + lacing.length);
+
+    const crc = oggCrc32(newPage);
+    const pdv = new DataView(newPage.buffer);
+    pdv.setUint32(22, crc, true);
+
+    const out = new Uint8Array(p1Start + newPage.length + (oggBytes.length - p1End));
+    out.set(oggBytes.subarray(0, p1Start), 0);
+    out.set(newPage, p1Start);
+    out.set(oggBytes.subarray(p1End), p1Start + newPage.length);
+    return { data: out, updated: true };
+  }
+
+  // --- Pure-JS MP4 / MOV / M4A / 3GP Timestamp Updater (mvhd / tkhd / mdhd) ---
+  function updateMp4Timestamps(bytes, dt) {
+    // QuickTime epoch offset between 1904-01-01 and 1970-01-01 in seconds
+    const QT_EPOCH_OFFSET = 2082844800;
+    const unixSec = Math.floor(new Date(dt.year, dt.month - 1, dt.day, dt.hour, dt.minute, dt.second).getTime() / 1000);
+    const qtSec = unixSec + QT_EPOCH_OFFSET;
+    if (qtSec < 0) return { data: bytes, updated: false };
+
+    const out = new Uint8Array(bytes);
+    const dv = new DataView(out.buffer);
+    let updatedCount = 0;
+
+    const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'udta', 'meta', 'edts']);
+    const TARGETS = new Set(['mvhd', 'tkhd', 'mdhd']);
+
+    function walk(start, end) {
+      let pos = start;
+      while (pos + 8 <= end) {
+        let size = dv.getUint32(pos, false);
+        const type = String.fromCharCode(out[pos + 4], out[pos + 5], out[pos + 6], out[pos + 7]);
+        let hdrSize = 8;
+        if (size === 1) {
+          if (pos + 16 > end) break;
+          size = Number(dv.getBigUint64(pos + 8, false));
+          hdrSize = 16;
+        } else if (size === 0) {
+          size = end - pos;
+        }
+        if (size < hdrSize || pos + size > end) break;
+        const bodyStart = pos + hdrSize;
+        const boxEnd = pos + size;
+
+        if (TARGETS.has(type) && bodyStart + 12 <= boxEnd) {
+          const version = out[bodyStart];
+          if (version === 0 && bodyStart + 12 <= boxEnd) {
+            dv.setUint32(bodyStart + 4, qtSec >>> 0, false); // creation_time
+            dv.setUint32(bodyStart + 8, qtSec >>> 0, false); // modification_time
+            updatedCount++;
+          } else if (version === 1 && bodyStart + 20 <= boxEnd) {
+            dv.setBigUint64(bodyStart + 4, BigInt(qtSec), false);
+            dv.setBigUint64(bodyStart + 12, BigInt(qtSec), false);
+            updatedCount++;
+          }
+        } else if (CONTAINERS.has(type)) {
+          walk(type === 'meta' ? bodyStart + 4 : bodyStart, boxEnd);
+        }
+        pos = boxEnd;
+      }
+    }
+
+    walk(0, out.length);
+    return { data: out, updated: updatedCount > 0 };
+  }
+
   // --- DOM Elements ---
   const dropzone = document.getElementById('dropzone');
   const zipInput = document.getElementById('zipInput');
@@ -1045,19 +1233,31 @@
         }
 
         let outData = entry.data;
-        if (shiftZipDt && (ext === 'jpg' || ext === 'jpeg')) {
-          const p2 = (n) => String(n).padStart(2, '0');
-          const exifDt = `${newDt.year}:${p2(newDt.month)}:${p2(newDt.day)} ${p2(newDt.hour)}:${p2(newDt.minute)}:${p2(newDt.second)}`;
-          outData = upsertJpegExif(outData, exifDt);
+        let metaBadge = shiftZipDt ? 'Chat Time Synced' : '';
+        if (shiftZipDt) {
+          if (ext === 'jpg' || ext === 'jpeg') {
+            const p2 = (n) => String(n).padStart(2, '0');
+            const exifDt = `${newDt.year}:${p2(newDt.month)}:${p2(newDt.day)} ${p2(newDt.hour)}:${p2(newDt.minute)}:${p2(newDt.second)}`;
+            outData = upsertJpegExif(outData, exifDt);
+            metaBadge = 'EXIF + ZIP';
+          } else if (ext === 'mp4' || ext === 'mov' || ext === 'm4a' || ext === '3gp') {
+            const res = updateMp4Timestamps(outData, newDt);
+            outData = res.data;
+            metaBadge = res.updated ? 'MP4 Meta + ZIP' : 'Chat Time Synced';
+          } else if (ext === 'opus' || ext === 'ogg') {
+            const res = updateOggOpusDate(outData, newDt);
+            outData = res.data;
+            metaBadge = res.updated ? 'Opus Meta + ZIP' : 'Chat Time Synced';
+          }
         }
-        audioCount++;
+        if (AUDIO_EXTS.has(ext)) audioCount++;
 
         mediaKeptOut.push({ name: finalName, dateTime: newDt, data: outData });
         mediaManifestOut.push({
           orig: entry.name,
           next: finalName,
           ts: formatTimestamp(newDt),
-          badge: (shiftZipDt && (ext === 'jpg' || ext === 'jpeg')) ? 'EXIF + ZIP' : (shiftZipDt ? 'Chat Time Synced' : ''),
+          badge: metaBadge,
           size: formatBytes(outData.length),
         });
       }
