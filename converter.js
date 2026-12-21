@@ -289,26 +289,40 @@
       const hi = Math.max(jitterMin, jitterMax);
       let shifted = clampToAllowed(shiftCalendarDate(d.year, d.month, d.day, monthsBack, randomInt(lo, hi)));
 
-      if (preserveOrder && dateToUtcMs(shifted) < prevMs) {
-        const valid = [];
+      // Strictly increasing (cms > prevMs) prevents two different days from colliding
+      // onto the same shifted date (which caused duplicate PTT-YYYYMMDD-WAxxxx.opus names
+      // and backwards date+time jumps inside the same day).
+      if (preserveOrder && dateToUtcMs(shifted) <= prevMs) {
+        const strictValid = [];
         for (let j = lo; j <= hi; j++) {
           const cand = clampToAllowed(shiftCalendarDate(d.year, d.month, d.day, monthsBack, j));
           const cms = dateToUtcMs(cand);
-          if (cms >= prevMs && cms <= maxAllowedMs && cand.year <= d.year) {
-            valid.push(cand);
+          if (cms > prevMs && cms <= maxAllowedMs && cand.year <= d.year) {
+            strictValid.push(cand);
           }
         }
-        if (valid.length > 0) {
-          shifted = valid[Math.floor(Math.random() * valid.length)];
+        if (strictValid.length > 0) {
+          shifted = strictValid[Math.floor(Math.random() * strictValid.length)];
         } else {
-          // Keep chronological without ever exceeding maxAllowedMs or original year
-          const safeMs = Math.min(prevMs, maxAllowedMs, Date.UTC(d.year, 11, 31));
-          const safeDt = new Date(safeMs);
-          shifted = {
-            year: safeDt.getUTCFullYear(),
-            month: safeDt.getUTCMonth() + 1,
-            day: safeDt.getUTCDate(),
-          };
+          // Step forward by 1 day from prevMs if still within allowed ceiling & year
+          const nextMs = prevMs + ONE_DAY_MS;
+          const nextDt = new Date(nextMs);
+          if (nextMs <= maxAllowedMs && nextDt.getUTCFullYear() <= d.year) {
+            shifted = {
+              year: nextDt.getUTCFullYear(),
+              month: nextDt.getUTCMonth() + 1,
+              day: nextDt.getUTCDate(),
+            };
+          } else {
+            // Absolute ceiling fallback (never exceed maxAllowedMs or original year)
+            const safeMs = Math.min(prevMs, maxAllowedMs, Date.UTC(d.year, 11, 31));
+            const safeDt = new Date(safeMs);
+            shifted = {
+              year: safeDt.getUTCFullYear(),
+              month: safeDt.getUTCMonth() + 1,
+              day: safeDt.getUTCDate(),
+            };
+          }
         }
       }
 
@@ -316,6 +330,101 @@
       map.set(dateKey(d.year, d.month, d.day), shifted);
     }
     return map;
+  }
+
+  function parseTimeTo24h(timeStr) {
+    const m = (timeStr || '').match(/(\d{1,2}):(\d{2})(?::(\d{2}))?[\s\u202f]*(AM|PM|am|pm)?/);
+    if (!m) return null;
+    let hour = parseInt(m[1], 10);
+    const minute = parseInt(m[2], 10);
+    const hasSeconds = m[3] !== undefined;
+    let second = hasSeconds ? parseInt(m[3], 10) : 0;
+    const ampm = m[4] ? m[4].toUpperCase() : '';
+    if (ampm === 'PM' && hour !== 12) hour += 12;
+    if (ampm === 'AM' && hour === 12) hour = 0;
+    hour = Math.min(23, Math.max(0, hour));
+    return {
+      hour,
+      minute: Math.min(59, Math.max(0, minute)),
+      second: Math.min(58, Math.max(0, second & ~1)), // DOS ZIP stores 2-sec resolution
+      hasSeconds,
+    };
+  }
+
+  function extractMediaScheduleFromText(text, order) {
+    // Returns { byName: Map<filename, Array<dt>>, latestDt: dt|null }
+    // Uses shifted text so every audio/image ZIP timestamp matches its exact chat line date AND time.
+    const byName = new Map();
+    const minuteSeq = new Map();
+    let latestDt = null;
+    let latestMs = -Infinity;
+
+    const lineRe = /^[\uFEFF\u200E\u200F]*\[?(\d{1,2})\/(\d{1,2})\/(\d{2,4}),\s+([0-9:]+[\s\u202f]*(?:AM|PM|am|pm)?)\]?\s*-\s*(.*)$/;
+    const refRe = /\b([A-Z]{2,5}-\d{8}-WA\d+\.[a-zA-Z0-9]+)\b/g;
+
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(lineRe);
+      if (!m) continue;
+      const a = parseInt(m[1], 10);
+      const b = parseInt(m[2], 10);
+      const yr = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
+      const month = order === 'mdy' ? a : b;
+      const day = order === 'mdy' ? b : a;
+      if (month < 1 || month > 12 || day < 1 || day > daysInMonth(yr, month)) continue;
+      const t = parseTimeTo24h(m[4]);
+      if (!t) continue;
+
+      const minKey = `${yr}-${month}-${day}-${t.hour}-${t.minute}`;
+      let sec = t.second;
+      if (!t.hasSeconds) {
+        const prevSec = minuteSeq.has(minKey) ? minuteSeq.get(minKey) : randomInt(0, 6) * 2;
+        sec = Math.min(58, prevSec + (minuteSeq.has(minKey) ? 4 : 0));
+        minuteSeq.set(minKey, sec);
+      }
+
+      const dt = { year: yr, month, day, hour: t.hour, minute: t.minute, second: sec };
+      const ms = Date.UTC(yr, month - 1, day, dt.hour, dt.minute, dt.second);
+      if (ms > latestMs) {
+        latestMs = ms;
+        latestDt = dt;
+      }
+
+      let rm;
+      refRe.lastIndex = 0;
+      while ((rm = refRe.exec(m[5])) !== null) {
+        const fname = rm[1];
+        if (!byName.has(fname)) byName.set(fname, []);
+        byName.get(fname).push({ ...dt });
+      }
+    }
+    return { byName, latestDt };
+  }
+
+  function nextUniqueMediaName(desiredName, usedNames) {
+    if (!usedNames.has(desiredName)) return desiredName;
+    const slashIdx = desiredName.lastIndexOf('/');
+    const dir = slashIdx >= 0 ? desiredName.slice(0, slashIdx + 1) : '';
+    const base = slashIdx >= 0 ? desiredName.slice(slashIdx + 1) : desiredName;
+    const m = base.match(/^([A-Z]{2,5}-\d{8}-WA)(\d+)(\.[^.]+)$/i);
+    if (m) {
+      let num = parseInt(m[2], 10);
+      const width = Math.max(4, m[2].length);
+      let cand;
+      do {
+        num++;
+        cand = `${dir}${m[1]}${String(num).padStart(width, '0')}${m[3]}`;
+      } while (usedNames.has(cand));
+      return cand;
+    }
+    const dot = base.lastIndexOf('.');
+    const stem = dot >= 0 ? base.slice(0, dot) : base;
+    const ext = dot >= 0 ? base.slice(dot) : '';
+    let i = 1;
+    let cand;
+    do {
+      cand = `${dir}${stem}_${i++}${ext}`;
+    } while (usedNames.has(cand));
+    return cand;
   }
 
   const HEADER_LINE_RE = /^([\uFEFF\u200E\u200F]*\[?)(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?=,\s+\d{1,2}:\d{2})/gm;
@@ -752,11 +861,12 @@
           continue;
         }
         rawKept.push(entry);
-        addUniqueDate(entry.dateTime.year, entry.dateTime.month, entry.dateTime.day);
 
         const fnMatch = entry.name.match(/(?:^|\/)[A-Z]{2,5}-(\d{4})(\d{2})(\d{2})-WA\d+\.[^.]+$/i);
         if (fnMatch) {
           addUniqueDate(parseInt(fnMatch[1], 10), parseInt(fnMatch[2], 10), parseInt(fnMatch[3], 10));
+        } else if (!isTxt) {
+          addUniqueDate(entry.dateTime.year, entry.dateTime.month, entry.dateTime.day);
         }
         if (isTxt) {
           const text = textDecoder.decode(entry.data);
@@ -782,124 +892,207 @@
 
       const dateMap = buildDateMapping(uniqueDates, monthsBack, jitterMin, jitterMax, preserveOrder);
 
-      // Pass 2: Process kept entries using unified random dateMap
-      for (const entry of rawKept) {
+      // Pass 2A: Process .txt files FIRST so we can extract exact shifted chat timestamps
+      // for every audio/media attachment (instead of keeping the ZIP export clock time).
+      const txtEntriesRaw = rawKept.filter((e) => getExt(e.name) === 'txt');
+      const mediaEntriesRaw = rawKept.filter((e) => getExt(e.name) !== 'txt');
+      const processedTxt = [];
+      const mediaScheduleByName = new Map();
+      let latestChatDt = null;
+      let latestChatMs = -Infinity;
+
+      for (const entry of txtEntriesRaw) {
+        txtCount++;
+        let text = textDecoder.decode(entry.data);
+        const fmtInfo = txtFormatMap.get(entry.name) || detectDateOrder(text, dateFormatHint.value);
+        const { order, padZero } = fmtInfo;
+
+        if (pruneRefs && deletedNames.size > 0) {
+          const lines = text.split(/\r?\n/);
+          const filtered = [];
+          for (const line of lines) {
+            let hasDeleted = false;
+            for (const delName of deletedNames) {
+              if (line.includes(delName)) {
+                hasDeleted = true;
+                break;
+              }
+            }
+            if (!hasDeleted) filtered.push(line);
+          }
+          text = filtered.join('\n');
+        }
+
+        // Shift line-start WhatsApp message header dates ONLY (supports BOM/LRM, [brackets], M/D/YY, DD/MM/YYYY)
+        text = text.replace(
+          new RegExp(HEADER_LINE_RE.source, 'gm'),
+          (_, prefix, p1, p2, yr) => {
+            const a = parseInt(p1, 10);
+            const b = parseInt(p2, 10);
+            const fullYear = yr.length === 2 ? 2000 + parseInt(yr, 10) : parseInt(yr, 10);
+            const month = order === 'mdy' ? a : b;
+            const day = order === 'mdy' ? b : a;
+            const nd = dateMap.get(dateKey(fullYear, month, day))
+              || shiftCalendarDate(fullYear, month, day, monthsBack);
+            datesShiftedCount++;
+            const fmtPart = (n) => padZero ? String(n).padStart(2, '0') : String(n);
+            const outYr = yr.length === 2 ? String(nd.year).slice(-2) : String(nd.year);
+            const formatted = order === 'mdy'
+              ? `${fmtPart(nd.month)}/${fmtPart(nd.day)}/${outYr}`
+              : `${fmtPart(nd.day)}/${fmtPart(nd.month)}/${outYr}`;
+            shiftedDatesSet.add(formatted);
+            return `${prefix}${formatted}`;
+          }
+        );
+
+        // Shift media filename references inside chat text
+        text = text.replace(
+          /\b([A-Z]{2,5})-(\d{4})(\d{2})(\d{2})-(WA\d+\.[a-zA-Z0-9]+)\b/g,
+          (_, prefix, y, m, d, suffix) => {
+            const yi = parseInt(y, 10), mi = parseInt(m, 10), di = parseInt(d, 10);
+            const nd = dateMap.get(dateKey(yi, mi, di)) || shiftCalendarDate(yi, mi, di, monthsBack);
+            const p = (n) => String(n).padStart(2, '0');
+            return `${prefix}-${nd.year}${p(nd.month)}${p(nd.day)}-${suffix}`;
+          }
+        );
+
+        // Replace username if provided
+        if (findUser) {
+          const escaped = findUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const reUser = new RegExp(escaped, 'g');
+          const matches = text.match(reUser);
+          if (matches) userReplacedCount += matches.length;
+          text = text.replace(reUser, replaceUser);
+        }
+
+        const sched = extractMediaScheduleFromText(text, order);
+        for (const [fname, list] of sched.byName.entries()) {
+          if (!mediaScheduleByName.has(fname)) mediaScheduleByName.set(fname, []);
+          mediaScheduleByName.get(fname).push(...list);
+        }
+
+        let txtDt = { ...entry.dateTime };
+        if (shiftZipDt && sched.latestDt) {
+          txtDt = { ...sched.latestDt };
+        } else if (shiftZipDt) {
+          const shifted = dateMap.get(dateKey(txtDt.year, txtDt.month, txtDt.day))
+            || shiftCalendarDate(txtDt.year, txtDt.month, txtDt.day, monthsBack);
+          txtDt = { ...txtDt, ...shifted };
+        }
+        const tMs = Date.UTC(txtDt.year, txtDt.month - 1, txtDt.day, txtDt.hour, txtDt.minute, txtDt.second);
+        if (tMs > latestChatMs) {
+          latestChatMs = tMs;
+          latestChatDt = txtDt;
+        }
+
+        if (!detectedSelfSender) {
+          detectedSelfSender = detectSelfSender(text, entry.name, loadedFile.name);
+        }
+
+        processedTxt.push({ entry, text, txtDt });
+      }
+
+      // Pass 2B: Process audio & kept media entries using exact chat timestamps & deduplicating names
+      // Pre-seed usedOutNames with all shifted target names so disambiguation never steals another real file's name.
+      const mediaDesiredNames = mediaEntriesRaw.map((e) => shiftMediaFilename(e.name, monthsBack, dateMap));
+      const usedOutNames = new Set(processedTxt.map((t) => t.entry.name));
+      const assignedOutNames = new Set();
+      for (const dn of mediaDesiredNames) usedOutNames.add(dn);
+      const mediaOccurrenceCursor = new Map();
+      const occurrenceRenames = new Map(); // baseShiftedName -> Array<finalBaseName>
+      let dedupedCount = 0;
+      const mediaKeptOut = [];
+      const mediaManifestOut = [];
+
+      for (let i = 0; i < mediaEntriesRaw.length; i++) {
+        const entry = mediaEntriesRaw[i];
         const ext = getExt(entry.name);
-        const isTxt = ext === 'txt';
-        const newName = isTxt ? entry.name : shiftMediaFilename(entry.name, monthsBack, dateMap);
+        const desiredName = mediaDesiredNames[i];
+        const desiredBase = desiredName.split('/').pop();
+        const occIdx = mediaOccurrenceCursor.get(desiredBase) || 0;
+        mediaOccurrenceCursor.set(desiredBase, occIdx + 1);
+
+        let finalName;
+        if (!assignedOutNames.has(desiredName)) {
+          finalName = desiredName;
+        } else {
+          finalName = nextUniqueMediaName(desiredName, usedOutNames);
+          usedOutNames.add(finalName);
+        }
+        assignedOutNames.add(finalName);
+        const finalBase = finalName.split('/').pop();
+        if (finalBase !== desiredBase) dedupedCount++;
+
+        if (!occurrenceRenames.has(desiredBase)) occurrenceRenames.set(desiredBase, []);
+        occurrenceRenames.get(desiredBase).push(finalBase);
 
         let newDt = { ...entry.dateTime };
         if (shiftZipDt) {
-          // If media filename has a date, align ZIP timestamp with that media's shifted date
-          const fnMatch = entry.name.match(/(?:^|\/)[A-Z]{2,5}-(\d{4})(\d{2})(\d{2})-WA\d+\.[^.]+$/i);
-          const srcDate = fnMatch
-            ? { year: parseInt(fnMatch[1], 10), month: parseInt(fnMatch[2], 10), day: parseInt(fnMatch[3], 10) }
-            : { year: newDt.year, month: newDt.month, day: newDt.day };
-          const shifted = dateMap.get(dateKey(srcDate.year, srcDate.month, srcDate.day))
-            || shiftCalendarDate(srcDate.year, srcDate.month, srcDate.day, monthsBack);
-          newDt.year = shifted.year;
-          newDt.month = shifted.month;
-          newDt.day = shifted.day;
+          const schedList = mediaScheduleByName.get(desiredBase);
+          if (schedList && schedList[occIdx]) {
+            newDt = { ...schedList[occIdx] };
+          } else if (schedList && schedList.length > 0) {
+            newDt = { ...schedList[schedList.length - 1] };
+          } else {
+            const fnMatch = entry.name.match(/(?:^|\/)[A-Z]{2,5}-(\d{4})(\d{2})(\d{2})-WA\d+\.[^.]+$/i);
+            const srcDate = fnMatch
+              ? { year: parseInt(fnMatch[1], 10), month: parseInt(fnMatch[2], 10), day: parseInt(fnMatch[3], 10) }
+              : { year: newDt.year, month: newDt.month, day: newDt.day };
+            const shifted = dateMap.get(dateKey(srcDate.year, srcDate.month, srcDate.day))
+              || shiftCalendarDate(srcDate.year, srcDate.month, srcDate.day, monthsBack);
+            newDt = { ...newDt, year: shifted.year, month: shifted.month, day: shifted.day };
+          }
         }
 
         let outData = entry.data;
-
-        if (isTxt) {
-          txtCount++;
-          let text = textDecoder.decode(entry.data);
-          const fmtInfo = txtFormatMap.get(entry.name) || detectDateOrder(text, dateFormatHint.value);
-          const { order, padZero } = fmtInfo;
-
-          // Optionally remove lines referencing deleted media
-          if (pruneRefs && deletedNames.size > 0) {
-            const lines = text.split(/\r?\n/);
-            const filtered = [];
-            for (const line of lines) {
-              let hasDeleted = false;
-              for (const delName of deletedNames) {
-                if (line.includes(delName)) {
-                  hasDeleted = true;
-                  break;
-                }
-              }
-              if (!hasDeleted) filtered.push(line);
-            }
-            text = filtered.join('\n');
-          }
-
-          // Shift line-start WhatsApp message header dates ONLY (supports BOM, [brackets], M/D/YY, DD/MM/YYYY)
-          text = text.replace(
-            new RegExp(HEADER_LINE_RE.source, 'gm'),
-            (_, prefix, p1, p2, yr) => {
-              const a = parseInt(p1, 10);
-              const b = parseInt(p2, 10);
-              const fullYear = yr.length === 2 ? 2000 + parseInt(yr, 10) : parseInt(yr, 10);
-              const month = order === 'mdy' ? a : b;
-              const day = order === 'mdy' ? b : a;
-              const nd = dateMap.get(dateKey(fullYear, month, day))
-                || shiftCalendarDate(fullYear, month, day, monthsBack);
-              datesShiftedCount++;
-              const fmtPart = (n) => padZero ? String(n).padStart(2, '0') : String(n);
-              const outYr = yr.length === 2 ? String(nd.year).slice(-2) : String(nd.year);
-              const formatted = order === 'mdy'
-                ? `${fmtPart(nd.month)}/${fmtPart(nd.day)}/${outYr}`
-                : `${fmtPart(nd.day)}/${fmtPart(nd.month)}/${outYr}`;
-              shiftedDatesSet.add(formatted);
-              return `${prefix}${formatted}`;
-            }
-          );
-
-          // Shift media filename references inside chat text
-          text = text.replace(
-            /\b([A-Z]{2,5})-(\d{4})(\d{2})(\d{2})-(WA\d+\.[a-zA-Z0-9]+)\b/g,
-            (_, prefix, y, m, d, suffix) => {
-              const yi = parseInt(y, 10), mi = parseInt(m, 10), di = parseInt(d, 10);
-              const nd = dateMap.get(dateKey(yi, mi, di)) || shiftCalendarDate(yi, mi, di, monthsBack);
-              const p = (n) => String(n).padStart(2, '0');
-              return `${prefix}-${nd.year}${p(nd.month)}${p(nd.day)}-${suffix}`;
-            }
-          );
-
-          // Replace username if provided
-          if (findUser) {
-            const escaped = findUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const reUser = new RegExp(escaped, 'g');
-            const matches = text.match(reUser);
-            if (matches) userReplacedCount += matches.length;
-            text = text.replace(reUser, replaceUser);
-          }
-
-          previewChatText = text;
-          previewTxtName = entry.name;
-          outData = textEncoder.encode(text);
-
-          // Detect OUR sender name (excludes contact name from "WhatsApp Chat with <Name>")
-          if (!detectedSelfSender) {
-            detectedSelfSender = detectSelfSender(text, entry.name, loadedFile.name);
-          }
-        } else {
-          if (shiftZipDt && (ext === 'jpg' || ext === 'jpeg')) {
-            const p2 = (n) => String(n).padStart(2, '0');
-            const exifDt = `${newDt.year}:${p2(newDt.month)}:${p2(newDt.day)} ${p2(newDt.hour)}:${p2(newDt.minute)}:${p2(newDt.second)}`;
-            outData = upsertJpegExif(outData, exifDt);
-          }
-          audioCount++;
+        if (shiftZipDt && (ext === 'jpg' || ext === 'jpeg')) {
+          const p2 = (n) => String(n).padStart(2, '0');
+          const exifDt = `${newDt.year}:${p2(newDt.month)}:${p2(newDt.day)} ${p2(newDt.hour)}:${p2(newDt.minute)}:${p2(newDt.second)}`;
+          outData = upsertJpegExif(outData, exifDt);
         }
+        audioCount++;
 
-        keptEntries.push({
-          name: newName,
-          dateTime: newDt,
-          data: outData,
-        });
-
-        manifestRows.push({
+        mediaKeptOut.push({ name: finalName, dateTime: newDt, data: outData });
+        mediaManifestOut.push({
           orig: entry.name,
-          next: newName,
+          next: finalName,
           ts: formatTimestamp(newDt),
-          badge: (!isTxt && shiftZipDt && (ext === 'jpg' || ext === 'jpeg')) ? 'EXIF + ZIP' : (shiftZipDt ? 'ZIP Header' : ''),
+          badge: (shiftZipDt && (ext === 'jpg' || ext === 'jpeg')) ? 'EXIF + ZIP' : (shiftZipDt ? 'Chat Time Synced' : ''),
           size: formatBytes(outData.length),
         });
       }
+
+      // Pass 2C: If any colliding filenames were auto-disambiguated, patch matching occurrence in .txt
+      const txtOccUsed = new Map();
+      for (const item of processedTxt) {
+        let finalText = item.text;
+        if (dedupedCount > 0) {
+          finalText = finalText.replace(
+            /\b([A-Z]{2,5}-\d{8}-WA\d+\.[a-zA-Z0-9]+)\b/g,
+            (match) => {
+              const renames = occurrenceRenames.get(match);
+              if (!renames || renames.length === 0) return match;
+              const idx = txtOccUsed.get(match) || 0;
+              txtOccUsed.set(match, idx + 1);
+              return renames[idx] || match;
+            }
+          );
+        }
+        previewChatText = finalText;
+        previewTxtName = item.entry.name;
+        const outData = textEncoder.encode(finalText);
+        keptEntries.push({ name: item.entry.name, dateTime: item.txtDt, data: outData });
+        manifestRows.push({
+          orig: item.entry.name,
+          next: item.entry.name,
+          ts: formatTimestamp(item.txtDt),
+          badge: shiftZipDt ? 'Last Msg Time' : '',
+          size: formatBytes(outData.length),
+        });
+      }
+
+      keptEntries.push(...mediaKeptOut);
+      manifestRows.push(...mediaManifestOut);
 
       convertedBlob = await buildZip(keptEntries);
       const baseZipName = loadedFile.name.replace(/\.zip$/i, '');
@@ -914,10 +1107,11 @@
       downloadBtn.lastChild.textContent = ` Download ${convertedFileName}`;
 
       if (lastFormatInfo && lastFormatInfo.reason) {
-        formatNotice.textContent = lastFormatInfo.autoCorrected
+        const dedupeNote = dedupedCount > 0 ? ` • ${dedupedCount} duplicate filename(s) auto-renamed` : '';
+        formatNotice.textContent = (lastFormatInfo.autoCorrected
           ? `⚠️ ${lastFormatInfo.reason}`
-          : `✓ ${lastFormatInfo.reason}`;
-        formatNotice.classList.toggle('warn', !!lastFormatInfo.autoCorrected);
+          : `✓ ${lastFormatInfo.reason}`) + dedupeNote;
+        formatNotice.classList.toggle('warn', !!lastFormatInfo.autoCorrected || dedupedCount > 0);
         formatNotice.classList.remove('hidden');
       } else {
         formatNotice.classList.add('hidden');
