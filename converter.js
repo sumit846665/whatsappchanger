@@ -389,12 +389,28 @@
         latestDt = dt;
       }
 
+      const msgPart = m[5];
+      const colonIdx = msgPart.indexOf(': ');
+      const sender = colonIdx >= 0 ? msgPart.slice(0, colonIdx).trim() : '';
+      const body = colonIdx >= 0 ? msgPart.slice(colonIdx + 2) : msgPart;
+
       let rm;
+      const seenLineRefs = new Set();
       refRe.lastIndex = 0;
-      while ((rm = refRe.exec(m[5])) !== null) {
+      while ((rm = refRe.exec(body)) !== null) {
         const fname = rm[1];
+        seenLineRefs.add(fname);
         if (!byName.has(fname)) byName.set(fname, []);
-        byName.get(fname).push({ ...dt });
+        byName.get(fname).push({ ...dt, sender });
+      }
+      const audioAltRe = /([^\s<>:"/\\|?*]+\.(?:opus|m4a|mp3|ogg|aac|wav|amr|3ga))\b/gi;
+      let am;
+      while ((am = audioAltRe.exec(body)) !== null) {
+        const fname = am[1];
+        if (seenLineRefs.has(fname)) continue;
+        seenLineRefs.add(fname);
+        if (!byName.has(fname)) byName.set(fname, []);
+        byName.get(fname).push({ ...dt, sender });
       }
     }
     return { byName, latestDt };
@@ -930,6 +946,7 @@
   const preserveOrderInput = document.getElementById('preserveOrder');
   const dateFormatHint = document.getElementById('dateFormatHint');
   const audioOnlyMode = document.getElementById('audioOnlyMode');
+  const onlyMyAudioMode = document.getElementById('onlyMyAudioMode');
   const pruneDeletedRefs = document.getElementById('pruneDeletedRefs');
   const shiftZipTimestamps = document.getElementById('shiftZipTimestamps');
   const findUserInput = document.getElementById('findUser');
@@ -1008,6 +1025,7 @@
       const jitterMax = parseInt(jitterMaxInput.value || '0', 10);
       const preserveOrder = preserveOrderInput.checked;
       const onlyAudio = audioOnlyMode.checked;
+      const onlyMyAudio = onlyMyAudioMode.checked;
       const pruneRefs = pruneDeletedRefs.checked;
       const shiftZipDt = shiftZipTimestamps.checked;
       const findUser = findUserInput.value.trim();
@@ -1016,7 +1034,9 @@
 
       const keptEntries = [];
       const deletedNames = new Set();
+      const deletedItems = [];
       const manifestRows = [];
+      let removedContactAudioCount = 0;
 
       let txtCount = 0;
       let audioCount = 0;
@@ -1045,7 +1065,9 @@
         const isAudio = AUDIO_EXTS.has(ext);
 
         if (onlyAudio && !isTxt && !isAudio) {
-          deletedNames.add(entry.name.split('/').pop());
+          const delBase = entry.name.split('/').pop();
+          deletedNames.add(delBase);
+          deletedItems.push({ name: delBase, tag: 'DELETED' });
           continue;
         }
         rawKept.push(entry);
@@ -1191,6 +1213,11 @@
       let dedupedCount = 0;
       const mediaKeptOut = [];
       const mediaManifestOut = [];
+      const filterOtherNorm = extractOtherPersonName(
+        processedTxt.length > 0 ? processedTxt[0].entry.name : '',
+        loadedFile.name
+      );
+      const filterSelfNorm = normalizeName(replaceUser || detectedSelfSender);
 
       for (let i = 0; i < mediaEntriesRaw.length; i++) {
         const entry = mediaEntriesRaw[i];
@@ -1214,13 +1241,38 @@
         if (!occurrenceRenames.has(desiredBase)) occurrenceRenames.set(desiredBase, []);
         occurrenceRenames.get(desiredBase).push(finalBase);
 
+        const schedList = mediaScheduleByName.get(desiredBase);
+        const matchedSched = (schedList && schedList[occIdx])
+          ? schedList[occIdx]
+          : (schedList && schedList.length > 0 ? schedList[schedList.length - 1] : null);
+
+        // Optional: Keep ONLY our own audio files in the ZIP (does NOT touch .txt chat)
+        if (onlyMyAudio && AUDIO_EXTS.has(ext) && matchedSched && matchedSched.sender) {
+          const senderNorm = normalizeName(matchedSched.sender);
+          let isContactAudio = false;
+          if (filterOtherNorm) {
+            isContactAudio = senderNorm === filterOtherNorm;
+          } else if (filterSelfNorm) {
+            isContactAudio = senderNorm !== filterSelfNorm;
+          }
+          if (isContactAudio) {
+            removedContactAudioCount++;
+            deletedItems.push({ name: finalName, tag: 'CONTACT AUDIO' });
+            continue;
+          }
+        }
+
         let newDt = { ...entry.dateTime };
         if (shiftZipDt) {
-          const schedList = mediaScheduleByName.get(desiredBase);
-          if (schedList && schedList[occIdx]) {
-            newDt = { ...schedList[occIdx] };
-          } else if (schedList && schedList.length > 0) {
-            newDt = { ...schedList[schedList.length - 1] };
+          if (matchedSched) {
+            newDt = {
+              year: matchedSched.year,
+              month: matchedSched.month,
+              day: matchedSched.day,
+              hour: matchedSched.hour,
+              minute: matchedSched.minute,
+              second: matchedSched.second,
+            };
           } else {
             const fnMatch = entry.name.match(/(?:^|\/)[A-Z]{2,5}-(\d{4})(\d{2})(\d{2})-WA\d+\.[^.]+$/i);
             const srcDate = fnMatch
@@ -1308,9 +1360,12 @@
 
       if (lastFormatInfo && lastFormatInfo.reason) {
         const dedupeNote = dedupedCount > 0 ? ` • ${dedupedCount} duplicate filename(s) auto-renamed` : '';
+        const contactAudioNote = removedContactAudioCount > 0
+          ? ` • ${removedContactAudioCount} contact audio removed from ZIP (.txt untouched)`
+          : '';
         formatNotice.textContent = (lastFormatInfo.autoCorrected
           ? `⚠️ ${lastFormatInfo.reason}`
-          : `✓ ${lastFormatInfo.reason}`) + dedupeNote;
+          : `✓ ${lastFormatInfo.reason}`) + dedupeNote + contactAudioNote;
         formatNotice.classList.toggle('warn', !!lastFormatInfo.autoCorrected || dedupedCount > 0);
         formatNotice.classList.remove('hidden');
       } else {
@@ -1319,7 +1374,7 @@
 
       document.getElementById('statKept').textContent = keptEntries.length;
       document.getElementById('statAudioCount').textContent = `${audioCount} audio + ${txtCount} txt`;
-      document.getElementById('statDeleted').textContent = deletedNames.size;
+      document.getElementById('statDeleted').textContent = deletedItems.length;
       document.getElementById('statDates').textContent = datesShiftedCount;
       const sortedDates = Array.from(shiftedDatesSet);
       document.getElementById('statDateRange').textContent = sortedDates.length
@@ -1329,13 +1384,13 @@
       document.getElementById('statUserReplaced').textContent = `${userReplacedCount} user replacements`;
 
       document.getElementById('manifestCount').textContent = manifestRows.length;
-      document.getElementById('deletedCount').textContent = deletedNames.size;
+      document.getElementById('deletedCount').textContent = deletedItems.length;
 
       const previewSelfSender = replaceUser || detectedSelfSender;
       const previewOtherNorm = extractOtherPersonName(previewTxtName, loadedFile.name);
       renderChatPreview(previewChatText, previewSelfSender, previewOtherNorm);
       renderManifest(manifestRows);
-      renderDeleted(Array.from(deletedNames));
+      renderDeleted(deletedItems);
     } catch (err) {
       alert(`Conversion error: ${err.message}`);
       console.error(err);
@@ -1442,19 +1497,21 @@
     }
   }
 
-  function renderDeleted(names) {
+  function renderDeleted(items) {
     deletedList.innerHTML = '';
-    if (!names.length) {
-      deletedList.innerHTML = '<div class="chat-system">No non-audio media files were found to delete.</div>';
+    if (!items.length) {
+      deletedList.innerHTML = '<div class="chat-system">No files were removed from the ZIP.</div>';
       return;
     }
-    for (const n of names) {
+    for (const item of items) {
+      const name = typeof item === 'string' ? item : item.name;
+      const tag = typeof item === 'string' ? 'DELETED' : item.tag;
       const div = document.createElement('div');
       div.className = 'deleted-item';
       const spanName = document.createElement('span');
-      spanName.textContent = n;
+      spanName.textContent = name;
       const spanTag = document.createElement('span');
-      spanTag.textContent = 'DELETED';
+      spanTag.textContent = tag;
       div.append(spanName, spanTag);
       deletedList.appendChild(div);
     }
