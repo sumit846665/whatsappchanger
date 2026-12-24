@@ -415,6 +415,20 @@ select:focus {
   color: #fbbf24;
 }
 
+.stat-duration {
+  color: var(--accent-hover) !important;
+  font-weight: 600;
+}
+
+.manifest-summary {
+  padding: 9px 12px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid rgba(0, 168, 132, 0.3);
+  color: var(--accent-hover);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
 /* Mobile & Tablet Responsive */
 @media (max-width: 768px) {
   .topbar {

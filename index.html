@@ -178,6 +178,7 @@
             <span class="stat-label">Kept Files</span>
             <strong id="statKept" class="stat-val accent">0</strong>
             <small id="statAudioCount">0 audio + 0 txt</small>
+            <small id="statAudioDuration" class="stat-duration"></small>
           </div>
           <div class="stat-card">
             <span class="stat-label">Deleted Media</span>
@@ -207,6 +208,7 @@
         </div>
 
         <div id="tab-manifest" class="tab-pane">
+          <div id="manifestSummary" class="manifest-summary hidden"></div>
           <div class="table-wrap">
             <table class="manifest-table">
               <thead>
@@ -214,6 +216,7 @@
                   <th>Original Name</th>
                   <th>Converted Name</th>
                   <th>New ZIP Timestamp</th>
+                  <th>Duration</th>
                   <th>Size</th>
                 </tr>
               </thead>

@@ -422,6 +422,20 @@ select:focus {
   color: #fbbf24;
 }
 
+.stat-duration {
+  color: var(--accent-hover) !important;
+  font-weight: 600;
+}
+
+.manifest-summary {
+  padding: 9px 12px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid rgba(0, 168, 132, 0.3);
+  color: var(--accent-hover);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
 /* Mobile & Tablet Responsive */
 @media (max-width: 768px) {
   .topbar {
@@ -941,6 +955,7 @@ select:focus {
             <span class="stat-label">Kept Files</span>
             <strong id="statKept" class="stat-val accent">0</strong>
             <small id="statAudioCount">0 audio + 0 txt</small>
+            <small id="statAudioDuration" class="stat-duration"></small>
           </div>
           <div class="stat-card">
             <span class="stat-label">Deleted Media</span>
@@ -970,6 +985,7 @@ select:focus {
         </div>
 
         <div id="tab-manifest" class="tab-pane">
+          <div id="manifestSummary" class="manifest-summary hidden"></div>
           <div class="table-wrap">
             <table class="manifest-table">
               <thead>
@@ -977,6 +993,7 @@ select:focus {
                   <th>Original Name</th>
                   <th>Converted Name</th>
                   <th>New ZIP Timestamp</th>
+                  <th>Duration</th>
                   <th>Size</th>
                 </tr>
               </thead>
@@ -1931,6 +1948,133 @@ select:focus {
     return { data: out, updated: updatedCount > 0 };
   }
 
+  // --- Pure-JS Audio Duration Readers (Opus / WAV / M4A-MP4) ---
+  function getOggOpusDurationSec(bytes) {
+    if (bytes.length < 48) return 0;
+    // Page 0 must be OggS with OpusHead
+    if (bytes[0] !== 0x4f || bytes[1] !== 0x67 || bytes[2] !== 0x67 || bytes[3] !== 0x53) return 0;
+    const p0Segs = bytes[26];
+    const p0BodyStart = 27 + p0Segs;
+    if (p0BodyStart + 19 > bytes.length) return 0;
+    const headSig = textDecoder.decode(bytes.subarray(p0BodyStart, p0BodyStart + 8));
+    if (headSig !== 'OpusHead') return 0;
+    const hdv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const preSkip = hdv.getUint16(p0BodyStart + 10, true);
+
+    // Scan backwards for the last valid OggS page with a real granule position
+    const minScan = Math.max(0, bytes.length - 131072);
+    for (let i = bytes.length - 27; i >= minScan; i--) {
+      if (bytes[i] === 0x4f && bytes[i + 1] === 0x67 && bytes[i + 2] === 0x67 && bytes[i + 3] === 0x53 && bytes[i + 4] === 0x00) {
+        const gLo = hdv.getUint32(i + 6, true);
+        const gHi = hdv.getUint32(i + 10, true);
+        if (gLo === 0xffffffff && gHi === 0xffffffff) continue;
+        // Validate page bounds to avoid false 'OggS' bytes inside Opus audio payload
+        const nSeg = bytes[i + 26];
+        if (i + 27 + nSeg > bytes.length) continue;
+        let bLen = 0;
+        for (let s = 0; s < nSeg; s++) bLen += bytes[i + 27 + s];
+        if (i + 27 + nSeg + bLen !== bytes.length && i + 27 + nSeg + bLen > bytes.length) continue;
+        const granule = Number((BigInt(gHi) << 32n) | BigInt(gLo));
+        if (granule > preSkip) {
+          return (granule - preSkip) / 48000;
+        }
+      }
+    }
+    return 0;
+  }
+
+  function getWavDurationSec(bytes) {
+    if (bytes.length < 44) return 0;
+    if (textDecoder.decode(bytes.subarray(0, 4)) !== 'RIFF' || textDecoder.decode(bytes.subarray(8, 12)) !== 'WAVE') return 0;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let pos = 12;
+    let byteRate = 0;
+    let dataSize = 0;
+    while (pos + 8 <= bytes.length) {
+      const id = textDecoder.decode(bytes.subarray(pos, pos + 4));
+      const size = dv.getUint32(pos + 4, true);
+      if (id === 'fmt ' && pos + 8 + 12 <= bytes.length) {
+        byteRate = dv.getUint32(pos + 8 + 8, true);
+      } else if (id === 'data') {
+        dataSize = size;
+        break;
+      }
+      pos += 8 + size + (size & 1);
+    }
+    return byteRate > 0 ? dataSize / byteRate : 0;
+  }
+
+  function getMp4DurationSec(bytes) {
+    if (bytes.length < 32) return 0;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let durationSec = 0;
+    function walk(start, end) {
+      let pos = start;
+      while (pos + 8 <= end && durationSec === 0) {
+        let size = dv.getUint32(pos, false);
+        const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+        let hdrSize = 8;
+        if (size === 1) {
+          if (pos + 16 > end) break;
+          size = Number(dv.getBigUint64(pos + 8, false));
+          hdrSize = 16;
+        } else if (size === 0) {
+          size = end - pos;
+        }
+        if (size < hdrSize || pos + size > end) break;
+        const bodyStart = pos + hdrSize;
+        if (type === 'moov') {
+          walk(bodyStart, pos + size);
+        } else if (type === 'mvhd' && bodyStart + 20 <= pos + size) {
+          const ver = bytes[bodyStart];
+          if (ver === 0 && bodyStart + 20 <= pos + size) {
+            const timescale = dv.getUint32(bodyStart + 12, false);
+            const dur = dv.getUint32(bodyStart + 16, false);
+            if (timescale > 0) durationSec = dur / timescale;
+          } else if (ver === 1 && bodyStart + 32 <= pos + size) {
+            const timescale = dv.getUint32(bodyStart + 20, false);
+            const dur = Number(dv.getBigUint64(bodyStart + 24, false));
+            if (timescale > 0) durationSec = dur / timescale;
+          }
+        }
+        pos += size;
+      }
+    }
+    walk(0, bytes.length);
+    return durationSec;
+  }
+
+  function getAudioDurationSec(bytes, ext) {
+    try {
+      if (ext === 'opus') return getOggOpusDurationSec(bytes);
+      if (ext === 'wav') return getWavDurationSec(bytes);
+      if (ext === 'm4a' || ext === 'mp4' || ext === 'mov' || ext === '3gp') return getMp4DurationSec(bytes);
+    } catch (_) {}
+    return 0;
+  }
+
+  function formatDurationShort(sec) {
+    if (!sec || sec <= 0) return '—';
+    const total = Math.round(sec);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const p2 = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${p2(m)}:${p2(s)}` : `${m}:${p2(s)}`;
+  }
+
+  function formatTotalDuration(sec) {
+    if (!sec || sec <= 0) return '0s (0.00 min)';
+    const total = Math.round(sec);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const minDec = (sec / 60).toFixed(2);
+    if (h > 0) return `${h}h ${m}m ${s}s (${minDec} min)`;
+    if (m > 0) return `${m}m ${s}s (${minDec} min)`;
+    return `${s}s (${minDec} min)`;
+  }
+
   // --- DOM Elements ---
   const dropzone = document.getElementById('dropzone');
   const zipInput = document.getElementById('zipInput');
@@ -2035,6 +2179,9 @@ select:focus {
 
       let txtCount = 0;
       let audioCount = 0;
+      let totalAudioSec = 0;
+      let selfAudioSec = 0;
+      let selfAudioCount = 0;
       let datesShiftedCount = 0;
       let userReplacedCount = 0;
       const shiftedDatesSet = new Set();
@@ -2241,20 +2388,21 @@ select:focus {
           ? schedList[occIdx]
           : (schedList && schedList.length > 0 ? schedList[schedList.length - 1] : null);
 
-        // Optional: Keep ONLY our own audio files in the ZIP (does NOT touch .txt chat)
-        if (onlyMyAudio && AUDIO_EXTS.has(ext) && matchedSched && matchedSched.sender) {
+        let isContactAudio = false;
+        if (AUDIO_EXTS.has(ext) && matchedSched && matchedSched.sender) {
           const senderNorm = normalizeName(matchedSched.sender);
-          let isContactAudio = false;
           if (filterOtherNorm) {
             isContactAudio = senderNorm === filterOtherNorm;
           } else if (filterSelfNorm) {
             isContactAudio = senderNorm !== filterSelfNorm;
           }
-          if (isContactAudio) {
-            removedContactAudioCount++;
-            deletedItems.push({ name: finalName, tag: 'CONTACT AUDIO' });
-            continue;
-          }
+        }
+
+        // Optional: Keep ONLY our own audio files in the ZIP (does NOT touch .txt chat)
+        if (onlyMyAudio && isContactAudio) {
+          removedContactAudioCount++;
+          deletedItems.push({ name: finalName, tag: 'CONTACT AUDIO' });
+          continue;
         }
 
         let newDt = { ...entry.dateTime };
@@ -2297,7 +2445,15 @@ select:focus {
             metaBadge = res.updated ? 'Opus Meta + ZIP' : 'Chat Time Synced';
           }
         }
-        if (AUDIO_EXTS.has(ext)) audioCount++;
+        const durSec = AUDIO_EXTS.has(ext) ? getAudioDurationSec(outData, ext) : 0;
+        if (AUDIO_EXTS.has(ext)) {
+          audioCount++;
+          totalAudioSec += durSec;
+          if (!isContactAudio) {
+            selfAudioCount++;
+            selfAudioSec += durSec;
+          }
+        }
 
         mediaKeptOut.push({ name: finalName, dateTime: newDt, data: outData });
         mediaManifestOut.push({
@@ -2305,6 +2461,7 @@ select:focus {
           next: finalName,
           ts: formatTimestamp(newDt),
           badge: metaBadge,
+          dur: AUDIO_EXTS.has(ext) ? formatDurationShort(durSec) : '—',
           size: formatBytes(outData.length),
         });
       }
@@ -2334,6 +2491,7 @@ select:focus {
           next: item.entry.name,
           ts: formatTimestamp(item.txtDt),
           badge: shiftZipDt ? 'Last Msg Time' : '',
+          dur: '—',
           size: formatBytes(outData.length),
         });
       }
@@ -2369,6 +2527,21 @@ select:focus {
 
       document.getElementById('statKept').textContent = keptEntries.length;
       document.getElementById('statAudioCount').textContent = `${audioCount} audio + ${txtCount} txt`;
+      const statAudioDurEl = document.getElementById('statAudioDuration');
+      const manifestSummaryEl = document.getElementById('manifestSummary');
+      if (totalAudioSec > 0) {
+        const hasSplit = selfAudioCount > 0 && selfAudioCount < audioCount;
+        statAudioDurEl.textContent = hasSplit
+          ? `Audio: ${formatTotalDuration(totalAudioSec)} • Sender: ${(selfAudioSec / 60).toFixed(2)} min`
+          : `Total Audio: ${formatTotalDuration(totalAudioSec)}`;
+        manifestSummaryEl.textContent = hasSplit
+          ? `🎙️ Kept Audio Duration: ${formatTotalDuration(totalAudioSec)} (${audioCount} files)  |  Sender Audio: ${formatTotalDuration(selfAudioSec)} (${selfAudioCount} files)`
+          : `🎙️ Final Kept Audio Duration: ${formatTotalDuration(totalAudioSec)} (${audioCount} files)`;
+        manifestSummaryEl.classList.remove('hidden');
+      } else {
+        statAudioDurEl.textContent = '';
+        manifestSummaryEl.classList.add('hidden');
+      }
       document.getElementById('statDeleted').textContent = deletedItems.length;
       document.getElementById('statDates').textContent = datesShiftedCount;
       const sortedDates = Array.from(shiftedDatesSet);
@@ -2477,7 +2650,7 @@ select:focus {
     manifestBody.innerHTML = '';
     for (const r of rows) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td></td><td></td><td></td><td></td>`;
+      tr.innerHTML = `<td></td><td></td><td></td><td></td><td></td>`;
       tr.children[0].textContent = r.orig;
       tr.children[1].textContent = r.next;
       tr.children[2].textContent = r.ts;
@@ -2487,7 +2660,8 @@ select:focus {
         chip.textContent = r.badge;
         tr.children[2].appendChild(chip);
       }
-      tr.children[3].textContent = r.size;
+      tr.children[3].textContent = r.dur || '—';
+      tr.children[4].textContent = r.size;
       manifestBody.appendChild(tr);
     }
   }
