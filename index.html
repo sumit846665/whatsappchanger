@@ -49,39 +49,49 @@
       <div class="controls-card">
         <h3>Time-Shift &amp; Cleanup Rules</h3>
 
-        <div class="form-row">
-          <label for="monthsBack">Shift Dates Back (Months)</label>
-          <div class="input-with-unit">
-            <input type="number" id="monthsBack" min="0" max="120" value="2" />
-            <span>months back</span>
-          </div>
-        </div>
-
-        <div class="split-inputs">
-          <div class="form-col">
-            <label for="jitterMin">Random Jitter Min (Days)</label>
-            <input type="number" id="jitterMin" min="-30" max="30" value="-4" />
-          </div>
-          <div class="form-col">
-            <label for="jitterMax">Random Jitter Max (Days)</label>
-            <input type="number" id="jitterMax" min="-30" max="30" value="2" />
-          </div>
-        </div>
-
         <label class="toggle-row">
-          <input type="checkbox" id="preserveOrder" checked />
+          <input type="checkbox" id="enableDateShift" checked />
           <span class="toggle-text">
-            <strong>Preserve Chronological Order</strong>
-            <small>Randomly jitter each date within range while keeping dates in realistic order &amp; respecting 28/29/30/31-day months.</small>
+            <strong>Enable Date Changer</strong>
+            <small>Off karne par dates, filenames aur metadata change nahi honge — sirf extra remove &amp; audio count/stats chalega.</small>
           </span>
         </label>
+
+        <div id="dateShiftControls" class="date-shift-controls">
+          <div class="form-row">
+            <label for="monthsBack">Shift Dates Back (Months)</label>
+            <div class="input-with-unit">
+              <input type="number" id="monthsBack" min="0" max="120" value="2" />
+              <span>months back</span>
+            </div>
+          </div>
+
+          <div class="split-inputs">
+            <div class="form-col">
+              <label for="jitterMin">Random Jitter Min (Days)</label>
+              <input type="number" id="jitterMin" min="-30" max="30" value="-4" />
+            </div>
+            <div class="form-col">
+              <label for="jitterMax">Random Jitter Max (Days)</label>
+              <input type="number" id="jitterMax" min="-30" max="30" value="2" />
+            </div>
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="preserveOrder" checked />
+            <span class="toggle-text">
+              <strong>Preserve Chronological Order</strong>
+              <small>Randomly jitter each date within range while keeping dates in realistic order &amp; respecting 28/29/30/31-day months.</small>
+            </span>
+          </label>
+        </div>
 
         <div class="form-row">
           <label for="dateFormatHint">Chat Date Format</label>
           <select id="dateFormatHint">
-            <option value="auto" selected>Auto-Detect (DD/MM/YYYY, MM/DD/YY, ISO)</option>
+            <option value="auto" selected>Auto-Detect (Android &amp; iPhone/iOS)</option>
             <option value="dmy">DD/MM/YYYY (India / Global Android)</option>
-            <option value="mdy">MM/DD/YYYY (US Export)</option>
+            <option value="mdy">MM/DD/YYYY (US / iPhone Export)</option>
           </select>
         </div>
 
@@ -194,6 +204,38 @@
             <span class="stat-label">Output Size</span>
             <strong id="statSize" class="stat-val">0 KB</strong>
             <small id="statUserReplaced">0 user replacements</small>
+          </div>
+        </div>
+
+        <div id="audioBreakdownCard" class="breakdown-card hidden">
+          <div class="breakdown-head">
+            <h3>Final ZIP Audio Breakdown (Sender vs Contact)</h3>
+            <div class="cutoff-control">
+              <label for="cutoffDate">Before Date:</label>
+              <input type="date" id="cutoffDate" value="2026-11-12" />
+            </div>
+          </div>
+          <div class="breakdown-grid">
+            <div class="breakdown-box self">
+              <span class="bd-label">Sender (You): <strong id="bdSelfName">—</strong></span>
+              <strong id="bdSelfTotal" class="bd-val">0m 0s (0.00 min)</strong>
+              <small id="bdSelfFiles">0 audio files</small>
+            </div>
+            <div class="breakdown-box contact">
+              <span class="bd-label">Contact: <strong id="bdContactName">—</strong></span>
+              <strong id="bdContactTotal" class="bd-val">0m 0s (0.00 min)</strong>
+              <small id="bdContactFiles">0 audio files</small>
+            </div>
+            <div class="breakdown-box before">
+              <span class="bd-label">Before <strong id="bdCutoffLabel">12 Nov 2026</strong></span>
+              <strong id="bdBeforeTotal" class="bd-val">0m 0s (0.00 min)</strong>
+              <small id="bdBeforeSplit">0 files • Sender: 0.00m | Contact: 0.00m</small>
+            </div>
+            <div class="breakdown-box after">
+              <span class="bd-label">On / After <strong id="bdCutoffLabelAfter">12 Nov 2026</strong></span>
+              <strong id="bdAfterTotal" class="bd-val">0m 0s (0.00 min)</strong>
+              <small id="bdAfterSplit">0 files • Sender: 0.00m | Contact: 0.00m</small>
+            </div>
           </div>
         </div>
 

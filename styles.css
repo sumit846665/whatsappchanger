@@ -429,6 +429,134 @@ select:focus {
   font-weight: 600;
 }
 
+.date-shift-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: opacity 0.2s;
+}
+
+.date-shift-controls.disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.breakdown-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.breakdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.breakdown-head h3 {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.cutoff-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cutoff-control label {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cutoff-control input[type="date"] {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 0.78rem;
+  width: auto;
+  color-scheme: dark;
+}
+
+.breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.breakdown-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.breakdown-box.self {
+  border-left: 3px solid var(--accent);
+}
+
+.breakdown-box.contact {
+  border-left: 3px solid #60a5fa;
+}
+
+.breakdown-box.before {
+  border-left: 3px solid #fbbf24;
+}
+
+.breakdown-box.after {
+  border-left: 3px solid #a78bfa;
+}
+
+.bd-label {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.bd-label strong {
+  color: var(--text);
+}
+
+.bd-val {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.breakdown-box small {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+@media (max-width: 640px) {
+  .breakdown-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cutoff-control {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .cutoff-control input[type="date"] {
+    font-size: 16px;
+    min-height: 40px;
+  }
+}
+
 /* Mobile & Tablet Responsive */
 @media (max-width: 768px) {
   .topbar {
