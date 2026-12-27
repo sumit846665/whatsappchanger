@@ -24,6 +24,12 @@
   padding: 0;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 body {
   font-family: var(--font);
   background: var(--bg);
@@ -115,7 +121,7 @@ code {
 .split-workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 420px 1fr;
+  grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
   gap: 18px;
   padding: 18px 24px;
   max-width: 1600px;
@@ -125,7 +131,7 @@ code {
 
 @media (max-width: 980px) {
   .split-workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -137,6 +143,8 @@ code {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .panel-header {
@@ -449,6 +457,8 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .breakdown-head {
@@ -503,6 +513,8 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .breakdown-box.self {
@@ -696,6 +708,8 @@ select:focus {
   gap: 14px;
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .stats-grid {
@@ -718,6 +732,7 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .stat-label {
@@ -776,7 +791,10 @@ select:focus {
   flex: 1;
   min-height: 360px;
   max-height: 540px;
+  min-width: 0;
+  max-width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-2);
@@ -792,6 +810,8 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chat-system {
@@ -802,7 +822,9 @@ select:focus {
   padding: 5px 12px;
   border-radius: 8px;
   text-align: center;
-  max-width: 85%;
+  max-width: 92%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .chat-bubble {
@@ -814,6 +836,9 @@ select:focus {
   line-height: 1.42;
   align-self: flex-start;
   border: 1px solid rgba(255, 255, 255, 0.04);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .chat-bubble.alt {
@@ -824,7 +849,8 @@ select:focus {
 .chat-meta {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   font-size: 0.72rem;
   margin-bottom: 3px;
 }
@@ -848,6 +874,10 @@ select:focus {
   font-family: var(--mono);
   font-size: 0.76rem;
   margin-top: 2px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  flex-wrap: wrap;
 }
 
 .chat-toolbar {
@@ -876,7 +906,8 @@ select:focus {
   gap: 10px;
   flex: 1;
   justify-content: flex-end;
-  min-width: 220px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .chat-search {
@@ -908,7 +939,9 @@ select:focus {
   background: rgba(0, 0, 0, 0.22);
   padding: 6px 8px;
   border-radius: 10px;
-  min-width: 240px;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
 }
 
 .wa-play-btn {
@@ -936,7 +969,7 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 110px;
+  min-width: 80px;
 }
 
 .wa-audio-seek {
@@ -953,13 +986,15 @@ select:focus {
   font-family: var(--mono);
   font-size: 0.68rem;
   color: var(--text-muted);
+  min-width: 0;
 }
 
 .wa-audio-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 150px;
+  max-width: 140px;
+  min-width: 0;
 }
 
 .wa-del-btn {
@@ -985,11 +1020,14 @@ select:focus {
 /* Manifest Table */
 .table-wrap {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .manifest-table {
   width: 100%;
+  min-width: 520px;
   border-collapse: collapse;
   font-size: 0.8rem;
 }
@@ -1025,6 +1063,8 @@ select:focus {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   background: var(--danger-soft);
   border: 1px solid rgba(241, 92, 109, 0.25);
   color: #ffd3d8;
@@ -1032,4 +1072,6 @@ select:focus {
   border-radius: 8px;
   font-family: var(--mono);
   font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
