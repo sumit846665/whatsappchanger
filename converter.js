@@ -1216,8 +1216,8 @@
     }
     audioBreakdownCard.classList.remove('hidden');
     let selfFiles = 0, selfSec = 0, contactFiles = 0, contactSec = 0;
-    let befFiles = 0, befSec = 0, befSelfSec = 0, befContactSec = 0;
-    let aftFiles = 0, aftSec = 0, aftSelfSec = 0, aftContactSec = 0;
+    let befSelfFiles = 0, befSelfSec = 0, befContactFiles = 0, befContactSec = 0;
+    let aftSelfFiles = 0, aftSelfSec = 0, aftContactFiles = 0, aftContactSec = 0;
 
     const cutoffVal = cutoffDateInput.value || '2026-11-12';
     const [cy, cm, cd] = cutoffVal.split('-').map(Number);
@@ -1228,40 +1228,48 @@
       if (it.isContact) {
         contactFiles++;
         contactSec += it.durSec;
+        if (it.dateMs < cutoffMs) {
+          befContactFiles++;
+          befContactSec += it.durSec;
+        } else {
+          aftContactFiles++;
+          aftContactSec += it.durSec;
+        }
       } else {
         selfFiles++;
         selfSec += it.durSec;
-      }
-      if (it.dateMs < cutoffMs) {
-        befFiles++;
-        befSec += it.durSec;
-        if (it.isContact) befContactSec += it.durSec;
-        else befSelfSec += it.durSec;
-      } else {
-        aftFiles++;
-        aftSec += it.durSec;
-        if (it.isContact) aftContactSec += it.durSec;
-        else aftSelfSec += it.durSec;
+        if (it.dateMs < cutoffMs) {
+          befSelfFiles++;
+          befSelfSec += it.durSec;
+        } else {
+          aftSelfFiles++;
+          aftSelfSec += it.durSec;
+        }
       }
     }
 
-    document.getElementById('bdSelfName').textContent = lastSelfLabel || 'Sender';
+    const selfName = lastSelfLabel || 'Sender';
+    const contactName = lastContactLabel || 'Receiver';
+
+    document.getElementById('bdSelfName').textContent = selfName;
     document.getElementById('bdSelfTotal').textContent = formatTotalDuration(selfSec);
     document.getElementById('bdSelfFiles').textContent = `${selfFiles} audio file${selfFiles === 1 ? '' : 's'}`;
 
-    document.getElementById('bdContactName').textContent = lastContactLabel || 'Contact';
+    document.getElementById('bdContactName').textContent = contactName;
     document.getElementById('bdContactTotal').textContent = formatTotalDuration(contactSec);
     document.getElementById('bdContactFiles').textContent = `${contactFiles} audio file${contactFiles === 1 ? '' : 's'}`;
 
     document.getElementById('bdCutoffLabel').textContent = cutoffLabel;
-    document.getElementById('bdBeforeTotal').textContent = formatTotalDuration(befSec);
-    document.getElementById('bdBeforeSplit').textContent =
-      `${befFiles} files • Sender: ${(befSelfSec / 60).toFixed(2)}m | Contact: ${(befContactSec / 60).toFixed(2)}m`;
+    document.getElementById('bdBeforeSelfName').textContent = selfName;
+    document.getElementById('bdBeforeSelfTotal').textContent = formatTotalDuration(befSelfSec);
+    document.getElementById('bdBeforeSelfFiles').textContent =
+      `${befSelfFiles} files • On/After: ${formatTotalDuration(aftSelfSec)} (${aftSelfFiles})`;
 
     document.getElementById('bdCutoffLabelAfter').textContent = cutoffLabel;
-    document.getElementById('bdAfterTotal').textContent = formatTotalDuration(aftSec);
-    document.getElementById('bdAfterSplit').textContent =
-      `${aftFiles} files • Sender: ${(aftSelfSec / 60).toFixed(2)}m | Contact: ${(aftContactSec / 60).toFixed(2)}m`;
+    document.getElementById('bdBeforeContactName').textContent = contactName;
+    document.getElementById('bdBeforeContactTotal').textContent = formatTotalDuration(befContactSec);
+    document.getElementById('bdBeforeContactFiles').textContent =
+      `${befContactFiles} files • On/After: ${formatTotalDuration(aftContactSec)} (${aftContactFiles})`;
   }
   cutoffDateInput.addEventListener('change', updateCutoffBreakdown);
   cutoffDateInput.addEventListener('input', updateCutoffBreakdown);
