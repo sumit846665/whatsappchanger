@@ -577,19 +577,59 @@
     return (s || '').toLowerCase().replace(/[\s_]+/g, ' ').trim();
   }
 
-  function extractOtherPersonName(txtName, zipName) {
+  function extractRawContactFromName(txtName, zipName) {
     const candidates = [txtName || '', zipName || ''];
     for (const raw of candidates) {
       let base = raw.split('/').pop().replace(/\.(txt|zip)$/i, '');
-      // Strip trailing duplicate download suffix like " (1)", " (2)" or "_(1)"
       base = base.replace(/[\s_]*\(\d+\)\s*$/, '').trim();
       const m = base.match(/^WhatsApp[\s_]+Chat[\s_]+(?:with|-)[\s_]*(.+)$/i);
       if (m && m[1]) {
-        const cleaned = normalizeName(m[1].replace(/[\s_]*\(\d+\)\s*$/, ''));
-        if (cleaned) return cleaned;
+        const rawContact = m[1].replace(/[\s_]*\(\d+\)\s*$/, '').trim();
+        if (rawContact) return rawContact;
       }
     }
     return '';
+  }
+
+  function extractOtherPersonName(txtName, zipName) {
+    return normalizeName(extractRawContactFromName(txtName, zipName));
+  }
+
+  function findSenderMatchingNorm(text, targetNorm) {
+    if (!targetNorm) return '';
+    const senderRe = /^[\uFEFF\u200E\u200F]*\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?(?:\]\s*|\s*-\s*)([^:\r\n]+?):\s+/gm;
+    let m;
+    while ((m = senderRe.exec(text)) !== null) {
+      const s = m[1].trim();
+      if (normalizeName(s) === targetNorm) return s;
+    }
+    return '';
+  }
+
+  function applyTextReplacements(str, rules, isFilename = false) {
+    let out = str;
+    let count = 0;
+    for (const r of rules) {
+      if (!r.find) continue;
+      if (isFilename && !r.filenameToo) continue;
+      const variants = [r.find];
+      if (isFilename && /\s/.test(r.find)) {
+        variants.push(r.find.replace(/\s+/g, '_'));
+      }
+      for (const v of variants) {
+        const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(escaped, 'gi');
+        const m = out.match(re);
+        if (m) {
+          count += m.length;
+          const rep = isFilename && v.includes('_') && !r.find.includes('_')
+            ? r.replace.replace(/\s+/g, '_')
+            : r.replace;
+          out = out.replace(re, rep);
+        }
+      }
+    }
+    return { text: out, count };
   }
 
   function detectSelfSender(text, txtName, zipName) {
@@ -1102,6 +1142,8 @@
   const onlyMyAudioMode = document.getElementById('onlyMyAudioMode');
   const pruneDeletedRefs = document.getElementById('pruneDeletedRefs');
   const shiftZipTimestamps = document.getElementById('shiftZipTimestamps');
+  const renameSelfToInput = document.getElementById('renameSelfTo');
+  const renameContactToInput = document.getElementById('renameContactTo');
   const findUserInput = document.getElementById('findUser');
   const replaceUserInput = document.getElementById('replaceUser');
   const customZipNameInput = document.getElementById('customZipName');
@@ -1113,6 +1155,9 @@
   const formatNotice = document.getElementById('formatNotice');
   const audioBreakdownCard = document.getElementById('audioBreakdownCard');
   const cutoffDateInput = document.getElementById('cutoffDate');
+  const chatLineStatusEl = document.getElementById('chatLineStatus');
+  const chatSearchInput = document.getElementById('chatSearchInput');
+  const previewAudioOnlyInput = document.getElementById('previewAudioOnly');
   const chatPreview = document.getElementById('chatPreview');
   const manifestBody = document.getElementById('manifestBody');
   const deletedList = document.getElementById('deletedList');
@@ -1123,6 +1168,31 @@
   let lastAudioItems = [];
   let lastSelfLabel = '—';
   let lastContactLabel = '—';
+  let activeAudioUrls = [];
+  let currentlyPlayingAudio = null;
+  let currentlyPlayingBtn = null;
+  let activeState = null;
+
+  function revokeActiveAudioUrls() {
+    if (currentlyPlayingAudio) {
+      currentlyPlayingAudio.pause();
+      currentlyPlayingAudio = null;
+    }
+    currentlyPlayingBtn = null;
+    for (const url of activeAudioUrls) {
+      URL.revokeObjectURL(url);
+    }
+    activeAudioUrls = [];
+  }
+
+  function mimeForAudioExt(ext) {
+    if (ext === 'opus' || ext === 'ogg') return 'audio/ogg; codecs=opus';
+    if (ext === 'm4a') return 'audio/mp4';
+    if (ext === 'mp3') return 'audio/mpeg';
+    if (ext === 'aac') return 'audio/aac';
+    if (ext === 'wav') return 'audio/wav';
+    return 'audio/ogg';
+  }
 
   function syncDateShiftUI() {
     const enabled = enableDateShiftInput.checked;
@@ -1259,9 +1329,13 @@
       const onlyMyAudio = onlyMyAudioMode.checked;
       const pruneRefs = pruneDeletedRefs.checked;
       const shiftZipDt = dateShiftEnabled && shiftZipTimestamps.checked;
+      const renameSelfTo = renameSelfToInput.value.trim();
+      const renameContactTo = renameContactToInput.value.trim();
       const findUser = findUserInput.value.trim();
       const replaceUser = replaceUserInput.value.trim();
       const customZipName = customZipNameInput.value.trim().replace(/\.zip$/i, '');
+
+      revokeActiveAudioUrls();
 
       const keptEntries = [];
       const deletedNames = new Set();
@@ -1282,6 +1356,7 @@
       let previewChatText = '';
       let previewTxtName = '';
       let detectedSelfSender = '';
+      let finalOtherNorm = '';
       let lastFormatInfo = null;
 
       // Pass 1: Determine kept vs deleted files & collect all unique dates
@@ -1351,6 +1426,7 @@
       const mediaEntriesRaw = rawKept.filter((e) => getExt(e.name) !== 'txt');
       const processedTxt = [];
       const mediaScheduleByName = new Map();
+      const replaceRulesGlobal = [];
       let latestChatDt = null;
       let latestChatMs = -Infinity;
 
@@ -1359,6 +1435,47 @@
         let text = textDecoder.decode(entry.data);
         const fmtInfo = txtFormatMap.get(entry.name) || detectDateOrder(text, dateFormatHint.value);
         const { order, padZero } = fmtInfo;
+
+        // Detect original sender & receiver BEFORE any name replacements so receiver never flips right!
+        const origSelf = detectSelfSender(text, entry.name, loadedFile.name);
+        const origRawContact = extractRawContactFromName(entry.name, loadedFile.name);
+        const origOtherNorm = normalizeName(origRawContact);
+        const origOtherDisplay = findSenderMatchingNorm(text, origOtherNorm);
+
+        let entrySelf = origSelf;
+        let entryOtherNorm = origOtherNorm;
+
+        const rules = [];
+        if (renameSelfTo && origSelf) {
+          rules.push({ find: origSelf, replace: renameSelfTo, role: 'self', filenameToo: true });
+          entrySelf = renameSelfTo;
+        }
+        if (renameContactTo) {
+          const contactTargets = new Set();
+          if (origOtherDisplay) contactTargets.add(origOtherDisplay);
+          if (origRawContact) contactTargets.add(origRawContact);
+          for (const ct of contactTargets) {
+            rules.push({ find: ct, replace: renameContactTo, role: 'contact', filenameToo: true });
+          }
+          entryOtherNorm = normalizeName(renameContactTo);
+        }
+        if (findUser) {
+          let role = 'any';
+          if (origSelf && normalizeName(findUser) === normalizeName(origSelf)) {
+            role = 'self';
+            entrySelf = replaceUser;
+          } else if (origOtherNorm && normalizeName(findUser) === origOtherNorm) {
+            role = 'contact';
+            entryOtherNorm = normalizeName(replaceUser);
+          } else if (origOtherDisplay && findUser.toLowerCase() === origOtherDisplay.toLowerCase()) {
+            role = 'contact';
+            entryOtherNorm = normalizeName(replaceUser);
+          }
+          rules.push({ find: findUser, replace: replaceUser, role, filenameToo: true });
+        }
+        for (const r of rules) {
+          if (r.filenameToo) replaceRulesGlobal.push(r);
+        }
 
         if (pruneRefs && deletedNames.size > 0) {
           const lines = text.split(/\r?\n/);
@@ -1429,14 +1546,15 @@
           }
         }
 
-        // Replace username if provided
-        if (findUser) {
-          const escaped = findUser.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const reUser = new RegExp(escaped, 'g');
-          const matches = text.match(reUser);
-          if (matches) userReplacedCount += matches.length;
-          text = text.replace(reUser, replaceUser);
+        // Apply all name/text replacements across BOTH .txt text AND .txt filename
+        if (rules.length > 0) {
+          const resTxt = applyTextReplacements(text, rules, false);
+          text = resTxt.text;
+          userReplacedCount += resTxt.count;
         }
+        const txtFinalName = rules.length > 0
+          ? applyTextReplacements(entry.name, rules, true).text
+          : entry.name;
 
         const sched = extractMediaScheduleFromText(text, order);
         for (const [fname, list] of sched.byName.entries()) {
@@ -1459,18 +1577,21 @@
         }
 
         if (!detectedSelfSender) {
-          detectedSelfSender = detectSelfSender(text, entry.name, loadedFile.name);
+          detectedSelfSender = entrySelf || detectSelfSender(text, txtFinalName, loadedFile.name);
         }
+        if (!finalOtherNorm) finalOtherNorm = entryOtherNorm;
 
-        processedTxt.push({ entry, text, txtDt });
+        processedTxt.push({ entry, finalName: txtFinalName, text, txtDt, order });
       }
 
       // Pass 2B: Process audio & kept media entries using exact chat timestamps & deduplicating names
       // Pre-seed usedOutNames with all shifted target names so disambiguation never steals another real file's name.
-      const mediaDesiredNames = mediaEntriesRaw.map((e) =>
-        dateShiftEnabled ? shiftMediaFilename(e.name, monthsBack, dateMap) : e.name
-      );
-      const usedOutNames = new Set(processedTxt.map((t) => t.entry.name));
+      const mediaDesiredNames = mediaEntriesRaw.map((e) => {
+        let n = dateShiftEnabled ? shiftMediaFilename(e.name, monthsBack, dateMap) : e.name;
+        if (replaceRulesGlobal.length > 0) n = applyTextReplacements(n, replaceRulesGlobal, true).text;
+        return n;
+      });
+      const usedOutNames = new Set(processedTxt.map((t) => t.finalName));
       const assignedOutNames = new Set();
       for (const dn of mediaDesiredNames) usedOutNames.add(dn);
       const mediaOccurrenceCursor = new Map();
@@ -1478,11 +1599,11 @@
       let dedupedCount = 0;
       const mediaKeptOut = [];
       const mediaManifestOut = [];
-      const filterOtherNorm = extractOtherPersonName(
-        processedTxt.length > 0 ? processedTxt[0].entry.name : '',
+      const filterOtherNorm = finalOtherNorm || extractOtherPersonName(
+        processedTxt.length > 0 ? processedTxt[0].finalName : '',
         loadedFile.name
       );
-      const filterSelfNorm = normalizeName(replaceUser || detectedSelfSender);
+      const filterSelfNorm = normalizeName(detectedSelfSender);
 
       for (let i = 0; i < mediaEntriesRaw.length; i++) {
         const entry = mediaEntriesRaw[i];
@@ -1569,6 +1690,7 @@
           }
         }
         const durSec = AUDIO_EXTS.has(ext) ? getAudioDurationSec(outData, ext) : 0;
+        let blobUrl = '';
         if (AUDIO_EXTS.has(ext)) {
           audioCount++;
           totalAudioSec += durSec;
@@ -1577,6 +1699,8 @@
             selfAudioSec += durSec;
           }
           const refDt = matchedSched || parseMediaDateFromName(finalName) || newDt;
+          blobUrl = URL.createObjectURL(new Blob([outData], { type: mimeForAudioExt(ext) }));
+          activeAudioUrls.push(blobUrl);
           audioBreakdownItems.push({
             dateMs: Date.UTC(refDt.year, refDt.month - 1, refDt.day),
             durSec,
@@ -1584,7 +1708,20 @@
           });
         }
 
-        mediaKeptOut.push({ name: finalName, dateTime: newDt, data: outData });
+        const refDtForMedia = matchedSched || parseMediaDateFromName(finalName) || newDt;
+        mediaKeptOut.push({
+          origName: entry.name,
+          name: finalName,
+          dateTime: newDt,
+          data: outData,
+          ext,
+          isAudio: AUDIO_EXTS.has(ext),
+          durSec,
+          isContact: isContactAudio,
+          dateMs: Date.UTC(refDtForMedia.year, refDtForMedia.month - 1, refDtForMedia.day),
+          blobUrl,
+          badge: metaBadge,
+        });
         mediaManifestOut.push({
           orig: entry.name,
           next: finalName,
@@ -1597,6 +1734,7 @@
 
       // Pass 2C: If any colliding filenames were auto-disambiguated, patch matching occurrence in .txt
       const txtOccUsed = new Map();
+      const txtKeptOut = [];
       for (const item of processedTxt) {
         let finalText = item.text;
         if (dedupedCount > 0) {
@@ -1612,12 +1750,13 @@
           );
         }
         previewChatText = finalText;
-        previewTxtName = item.entry.name;
+        previewTxtName = item.finalName;
         const outData = textEncoder.encode(finalText);
-        keptEntries.push({ name: item.entry.name, dateTime: item.txtDt, data: outData });
+        txtKeptOut.push({ origName: item.entry.name, name: item.finalName, dateTime: item.txtDt, data: outData, text: finalText });
+        keptEntries.push({ name: item.finalName, dateTime: item.txtDt, data: outData });
         manifestRows.push({
           orig: item.entry.name,
-          next: item.entry.name,
+          next: item.finalName,
           ts: formatTimestamp(item.txtDt),
           badge: shiftZipDt ? 'Last Msg Time' : '',
           dur: '—',
@@ -1625,12 +1764,12 @@
         });
       }
 
-      keptEntries.push(...mediaKeptOut);
+      keptEntries.push(...mediaKeptOut.map((m) => ({ name: m.name, dateTime: m.dateTime, data: m.data })));
       manifestRows.push(...mediaManifestOut);
 
       convertedBlob = await buildZip(keptEntries);
       const baseZipName = loadedFile.name.replace(/\.zip$/i, '');
-      const rawOwnerName = customZipName || replaceUser || detectedSelfSender || baseZipName;
+      const rawOwnerName = customZipName || detectedSelfSender || baseZipName;
       const safeOwnerName = rawOwnerName.replace(/[\\/:*?"<>|]+/g, '_').trim() || baseZipName;
       convertedFileName = `${safeOwnerName}.zip`;
 
@@ -1684,15 +1823,21 @@
       document.getElementById('manifestCount').textContent = manifestRows.length;
       document.getElementById('deletedCount').textContent = deletedItems.length;
 
-      const previewSelfSender = replaceUser || detectedSelfSender;
-      const previewOtherNorm = extractOtherPersonName(previewTxtName, loadedFile.name);
-      lastAudioItems = audioBreakdownItems;
-      lastSelfLabel = previewSelfSender || 'Sender';
-      lastContactLabel = detectedContactDisplay || previewOtherNorm || 'Contact';
-      updateCutoffBreakdown();
-      renderChatPreview(previewChatText, previewSelfSender, previewOtherNorm);
-      renderManifest(manifestRows);
-      renderDeleted(deletedItems);
+      const previewSelfSender = detectedSelfSender;
+      const previewOtherNorm = finalOtherNorm || extractOtherPersonName(previewTxtName, loadedFile.name);
+      activeState = {
+        txtItems: txtKeptOut,
+        mediaItems: mediaKeptOut,
+        deletedItems,
+        selfSender: previewSelfSender,
+        otherNorm: previewOtherNorm,
+        contactDisplay: detectedContactDisplay || previewOtherNorm || 'Contact',
+        datesShiftedCount,
+        userReplacedCount,
+        shiftedDatesSet,
+        shiftZipDt,
+      };
+      refreshUiFromActiveState(true);
     } catch (err) {
       alert(`Conversion error: ${err.message}`);
       console.error(err);
@@ -1700,6 +1845,137 @@
       convertBtn.disabled = false;
       convertBtn.innerHTML = origHtml;
     }
+  });
+
+  function refreshUiFromActiveState(rerenderChat = true) {
+    if (!activeState) return;
+    const { txtItems, mediaItems, deletedItems, selfSender, otherNorm, contactDisplay, shiftZipDt } = activeState;
+
+    const totalKept = txtItems.length + mediaItems.length;
+    let audioCnt = 0, totalSec = 0, selfCnt = 0, selfSec = 0;
+    const audioBreakdown = [];
+    const manifestRows = [];
+
+    for (const t of txtItems) {
+      manifestRows.push({
+        orig: t.origName,
+        next: t.name,
+        ts: formatTimestamp(t.dateTime),
+        badge: shiftZipDt ? 'Last Msg Time' : '',
+        dur: '—',
+        size: formatBytes(t.data.length),
+      });
+    }
+    for (const m of mediaItems) {
+      if (m.isAudio) {
+        audioCnt++;
+        totalSec += m.durSec;
+        if (!m.isContact) {
+          selfCnt++;
+          selfSec += m.durSec;
+        }
+        audioBreakdown.push({ dateMs: m.dateMs, durSec: m.durSec, isContact: m.isContact });
+      }
+      manifestRows.push({
+        orig: m.origName,
+        next: m.name,
+        ts: formatTimestamp(m.dateTime),
+        badge: m.badge,
+        dur: m.isAudio ? formatDurationShort(m.durSec) : '—',
+        size: formatBytes(m.data.length),
+      });
+    }
+
+    document.getElementById('statKept').textContent = totalKept;
+    document.getElementById('statAudioCount').textContent = `${audioCnt} audio + ${txtItems.length} txt`;
+    const statAudioDurEl = document.getElementById('statAudioDuration');
+    const manifestSummaryEl = document.getElementById('manifestSummary');
+    if (totalSec > 0) {
+      const hasSplit = selfCnt > 0 && selfCnt < audioCnt;
+      statAudioDurEl.textContent = hasSplit
+        ? `Audio: ${formatTotalDuration(totalSec)} • Sender: ${(selfSec / 60).toFixed(2)} min`
+        : `Total Audio: ${formatTotalDuration(totalSec)}`;
+      manifestSummaryEl.textContent = hasSplit
+        ? `🎙️ Kept Audio Duration: ${formatTotalDuration(totalSec)} (${audioCnt} files)  |  Sender Audio: ${formatTotalDuration(selfSec)} (${selfCnt} files)`
+        : `🎙️ Final Kept Audio Duration: ${formatTotalDuration(totalSec)} (${audioCnt} files)`;
+      manifestSummaryEl.classList.remove('hidden');
+    } else {
+      statAudioDurEl.textContent = '';
+      manifestSummaryEl.classList.add('hidden');
+    }
+    document.getElementById('statDeleted').textContent = deletedItems.length;
+    document.getElementById('statDates').textContent = activeState.datesShiftedCount;
+    const sortedDates = Array.from(activeState.shiftedDatesSet || []);
+    document.getElementById('statDateRange').textContent = sortedDates.length
+      ? `${sortedDates[0]} → ${sortedDates[sortedDates.length - 1]}`
+      : '—';
+    document.getElementById('statSize').textContent = convertedBlob ? formatBytes(convertedBlob.size) : '0 KB';
+    document.getElementById('statUserReplaced').textContent = `${activeState.userReplacedCount} replacements`;
+    document.getElementById('manifestCount').textContent = manifestRows.length;
+    document.getElementById('deletedCount').textContent = deletedItems.length;
+
+    lastAudioItems = audioBreakdown;
+    lastSelfLabel = selfSender || 'Sender';
+    lastContactLabel = contactDisplay || otherNorm || 'Contact';
+    updateCutoffBreakdown();
+
+    if (rerenderChat) {
+      const txtContent = txtItems.map((t) => t.text).join('\n');
+      renderChatPreview(txtContent, selfSender, otherNorm, mediaItems);
+    }
+    renderManifest(manifestRows);
+    renderDeleted(deletedItems);
+  }
+
+  async function deleteAudioFromChatAndZip(startLine, endLine, linkedMediaIndex) {
+    if (!activeState || !activeState.txtItems.length) return;
+    if (currentlyPlayingAudio) {
+      currentlyPlayingAudio.pause();
+      currentlyPlayingAudio = null;
+      currentlyPlayingBtn = null;
+    }
+
+    const tabPane = document.getElementById('tab-chat');
+    const prevScroll = tabPane.scrollTop;
+
+    // 1. Remove the message lines from .txt
+    const primaryTxt = activeState.txtItems[0];
+    const lines = primaryTxt.text.split(/\r?\n/);
+    lines.splice(startLine, endLine - startLine + 1);
+    primaryTxt.text = lines.join('\n');
+    primaryTxt.data = textEncoder.encode(primaryTxt.text);
+
+    // 2. Remove the audio file from ZIP if linked & no remaining line references it
+    if (linkedMediaIndex >= 0 && activeState.mediaItems[linkedMediaIndex]) {
+      const mItem = activeState.mediaItems[linkedMediaIndex];
+      const baseName = mItem.name.split('/').pop();
+      const stillReferenced = lines.some((l) => l.includes(baseName));
+      if (!stillReferenced) {
+        if (mItem.blobUrl) URL.revokeObjectURL(mItem.blobUrl);
+        activeState.mediaItems.splice(linkedMediaIndex, 1);
+        activeState.deletedItems.push({ name: mItem.name, tag: 'DELETED FROM CHAT' });
+      }
+    }
+
+    // 3. Rebuild output ZIP blob immediately so Download is always in sync
+    const entriesToPack = [
+      ...activeState.txtItems.map((t) => ({ name: t.name, dateTime: t.dateTime, data: t.data })),
+      ...activeState.mediaItems.map((m) => ({ name: m.name, dateTime: m.dateTime, data: m.data })),
+    ];
+    convertedBlob = await buildZip(entriesToPack);
+    refreshUiFromActiveState(true);
+    tabPane.scrollTop = prevScroll;
+  }
+
+  chatSearchInput.addEventListener('input', () => {
+    if (!activeState) return;
+    const txtContent = activeState.txtItems.map((t) => t.text).join('\n');
+    renderChatPreview(txtContent, activeState.selfSender, activeState.otherNorm, activeState.mediaItems);
+  });
+  previewAudioOnlyInput.addEventListener('change', () => {
+    if (!activeState) return;
+    const txtContent = activeState.txtItems.map((t) => t.text).join('\n');
+    renderChatPreview(txtContent, activeState.selfSender, activeState.otherNorm, activeState.mediaItems);
   });
 
   // --- Download ---
@@ -1716,34 +1992,103 @@
   });
 
   // --- Renderers ---
-  function renderChatPreview(text, selfSender = '', otherPersonNorm = '') {
+  function extractAudioTokenFromBody(body) {
+    const att = body.match(/<attached:\s*([^>]+?\.(?:opus|m4a|mp3|ogg|aac|wav|amr|3ga))\s*>/i);
+    if (att) return att[1].replace(/^[\u200E\u200F\uFEFF]+/, '').trim();
+    const tok = body.match(/([^\s<>:"/\\|?*]+\.(?:opus|m4a|mp3|ogg|aac|wav|amr|3ga))\b/i);
+    return tok ? tok[1].replace(/^[\u200E\u200F\uFEFF]+/, '').trim() : '';
+  }
+
+  function renderChatPreview(text, selfSender = '', otherPersonNorm = '', mediaItems = []) {
     chatPreview.innerHTML = '';
     if (!text) {
+      chatLineStatusEl.textContent = '0 messages';
       chatPreview.innerHTML = '<div class="chat-system">No .txt chat file found in ZIP.</div>';
       return;
     }
-    const lines = text.split(/\r?\n/).slice(0, 250);
+
+    const rawLines = text.split(/\r?\n/);
     const msgRe = /^[\uFEFF\u200E\u200F]*\[?(\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?)(?:\]\s*|\s*-\s*)([^:\r\n]+?):\s+(.*)$/;
     const sysRe = /^[\uFEFF\u200E\u200F]*\[?(\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?)(?:\]\s*|\s*-\s*)(.*)$/;
-    const selfNorm = normalizeName(selfSender);
-    let fallbackSender = null;
 
-    for (const line of lines) {
-      if (!line.trim()) continue;
+    // Group multiline continuation lines into full message records
+    const records = [];
+    for (let idx = 0; idx < rawLines.length; idx++) {
+      const line = rawLines[idx];
       const m = line.match(msgRe);
       if (m) {
-        const [, time, rawSender, body] = m;
-        const sender = rawSender.trim();
-        const senderNorm = normalizeName(sender);
+        records.push({
+          type: 'msg',
+          startLine: idx,
+          endLine: idx,
+          time: m[1],
+          sender: m[2].trim(),
+          body: m[3],
+        });
+      } else if (sysRe.test(line)) {
+        const sys = line.match(sysRe);
+        records.push({
+          type: 'sys',
+          startLine: idx,
+          endLine: idx,
+          text: `${sys[1]} — ${sys[2]}`,
+        });
+      } else if (records.length > 0 && records[records.length - 1].type === 'msg') {
+        const prev = records[records.length - 1];
+        prev.endLine = idx;
+        if (line.trim() !== '' || prev.body !== '') {
+          prev.body = prev.body ? `${prev.body}\n${line}` : line;
+        }
+      } else if (line.trim()) {
+        records.push({ type: 'sys', startLine: idx, endLine: idx, text: line });
+      }
+    }
 
+    // Build occurrence lookup to link audio bubbles to exact mediaItems
+    const mediaByBase = new Map();
+    for (let mi = 0; mi < mediaItems.length; mi++) {
+      const base = mediaItems[mi].name.split('/').pop();
+      if (!mediaByBase.has(base)) mediaByBase.set(base, []);
+      mediaByBase.get(base).push(mi);
+    }
+    const occCursor = new Map();
+
+    const searchQ = (chatSearchInput.value || '').trim().toLowerCase();
+    const audioFilterOn = previewAudioOnlyInput.checked;
+    const selfNorm = normalizeName(selfSender);
+    let fallbackSender = null;
+    let shownCount = 0;
+    const frag = document.createDocumentFragment();
+
+    for (const rec of records) {
+      if (rec.type === 'msg') {
+        const audioToken = extractAudioTokenFromBody(rec.body);
+        let linkedMediaIdx = -1;
+        if (audioToken) {
+          const list = mediaByBase.get(audioToken);
+          const occ = occCursor.get(audioToken) || 0;
+          occCursor.set(audioToken, occ + 1);
+          if (list && list.length > 0) {
+            linkedMediaIdx = occ < list.length ? list[occ] : list[list.length - 1];
+          }
+        }
+
+        if (audioFilterOn && !audioToken) continue;
+        if (searchQ) {
+          const hay = `${rec.sender} ${rec.time} ${rec.body}`.toLowerCase();
+          if (!hay.includes(searchQ)) continue;
+        }
+        shownCount++;
+
+        const senderNorm = normalizeName(rec.sender);
         let isSelf = false;
         if (selfNorm) {
           isSelf = senderNorm === selfNorm;
         } else if (otherPersonNorm) {
           isSelf = senderNorm !== otherPersonNorm;
         } else {
-          if (!fallbackSender) fallbackSender = sender;
-          isSelf = sender === fallbackSender;
+          if (!fallbackSender) fallbackSender = rec.sender;
+          isSelf = rec.sender === fallbackSender;
         }
 
         const bubble = document.createElement('div');
@@ -1753,31 +2098,138 @@
         meta.className = 'chat-meta';
         const sSpan = document.createElement('span');
         sSpan.className = 'chat-sender';
-        sSpan.textContent = sender;
+        sSpan.textContent = rec.sender;
         const tSpan = document.createElement('span');
         tSpan.className = 'chat-time';
-        tSpan.textContent = time;
+        tSpan.textContent = rec.time;
         meta.append(sSpan, tSpan);
 
         const bodyEl = document.createElement('div');
-        if (/\.(opus|m4a|mp3|ogg|aac|wav|amr|3ga)\b/i.test(body)) {
-          const pill = document.createElement('span');
-          pill.className = 'audio-pill';
-          pill.textContent = `🎙️ ${body}`;
-          bodyEl.appendChild(pill);
+        if (audioToken) {
+          const mItem = linkedMediaIdx >= 0 ? mediaItems[linkedMediaIdx] : null;
+          if (mItem && mItem.blobUrl) {
+            const row = document.createElement('div');
+            row.className = 'wa-audio-row';
+
+            const audioEl = document.createElement('audio');
+            audioEl.preload = 'none';
+            audioEl.src = mItem.blobUrl;
+
+            const playBtn = document.createElement('button');
+            playBtn.type = 'button';
+            playBtn.className = 'wa-play-btn';
+            playBtn.title = 'Play / Pause audio';
+            playBtn.textContent = '▶';
+
+            const track = document.createElement('div');
+            track.className = 'wa-audio-track';
+
+            const seek = document.createElement('input');
+            seek.type = 'range';
+            seek.className = 'wa-audio-seek';
+            seek.min = '0';
+            seek.max = '1000';
+            seek.value = '0';
+
+            const metaRow = document.createElement('div');
+            metaRow.className = 'wa-audio-meta';
+            const timeTxt = document.createElement('span');
+            const totalLabel = formatDurationShort(mItem.durSec);
+            timeTxt.textContent = `0:00 / ${totalLabel}`;
+            const nameTxt = document.createElement('span');
+            nameTxt.className = 'wa-audio-name';
+            nameTxt.title = audioToken;
+            nameTxt.textContent = audioToken;
+            metaRow.append(timeTxt, nameTxt);
+            track.append(seek, metaRow);
+
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'wa-del-btn';
+            delBtn.title = 'Delete this audio from Chat & ZIP';
+            delBtn.textContent = '🗑️';
+            delBtn.addEventListener('click', () => {
+              deleteAudioFromChatAndZip(rec.startLine, rec.endLine, linkedMediaIdx);
+            });
+
+            playBtn.addEventListener('click', () => {
+              if (audioEl.paused) {
+                if (currentlyPlayingAudio && currentlyPlayingAudio !== audioEl) {
+                  currentlyPlayingAudio.pause();
+                  if (currentlyPlayingBtn) currentlyPlayingBtn.textContent = '▶';
+                }
+                audioEl.play().catch((err) => alert(`Audio play error: ${err.message}`));
+                playBtn.textContent = '⏸';
+                currentlyPlayingAudio = audioEl;
+                currentlyPlayingBtn = playBtn;
+              } else {
+                audioEl.pause();
+                playBtn.textContent = '▶';
+              }
+            });
+
+            audioEl.addEventListener('timeupdate', () => {
+              const dur = (audioEl.duration && isFinite(audioEl.duration)) ? audioEl.duration : mItem.durSec;
+              if (dur > 0) {
+                seek.value = String(Math.round((audioEl.currentTime / dur) * 1000));
+                timeTxt.textContent = `${formatDurationShort(audioEl.currentTime)} / ${formatDurationShort(dur)}`;
+              }
+            });
+            audioEl.addEventListener('ended', () => {
+              playBtn.textContent = '▶';
+              seek.value = '0';
+              timeTxt.textContent = `0:00 / ${totalLabel}`;
+              if (currentlyPlayingAudio === audioEl) {
+                currentlyPlayingAudio = null;
+                currentlyPlayingBtn = null;
+              }
+            });
+            seek.addEventListener('input', () => {
+              const dur = (audioEl.duration && isFinite(audioEl.duration)) ? audioEl.duration : mItem.durSec;
+              if (dur > 0) audioEl.currentTime = (parseInt(seek.value, 10) / 1000) * dur;
+            });
+
+            row.append(playBtn, track, delBtn, audioEl);
+            bodyEl.appendChild(row);
+          } else {
+            const row = document.createElement('div');
+            row.className = 'wa-audio-row';
+            const pill = document.createElement('span');
+            pill.className = 'audio-pill';
+            pill.textContent = `🎙️ ${audioToken} (not in ZIP)`;
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'wa-del-btn';
+            delBtn.title = 'Delete this audio line from .txt chat';
+            delBtn.textContent = '🗑️';
+            delBtn.addEventListener('click', () => {
+              deleteAudioFromChatAndZip(rec.startLine, rec.endLine, -1);
+            });
+            row.append(pill, delBtn);
+            bodyEl.appendChild(row);
+          }
         } else {
-          bodyEl.textContent = body;
+          bodyEl.style.whiteSpace = 'pre-wrap';
+          bodyEl.textContent = rec.body;
         }
         bubble.append(meta, bodyEl);
-        chatPreview.appendChild(bubble);
+        frag.appendChild(bubble);
       } else {
-        const sys = line.match(sysRe);
+        if (audioFilterOn) continue;
+        if (searchQ && !rec.text.toLowerCase().includes(searchQ)) continue;
+        shownCount++;
         const div = document.createElement('div');
         div.className = 'chat-system';
-        div.textContent = sys ? `${sys[1]} — ${sys[2]}` : line;
-        chatPreview.appendChild(div);
+        div.textContent = rec.text;
+        frag.appendChild(div);
       }
     }
+
+    chatPreview.appendChild(frag);
+    const totalMsgs = records.length;
+    chatLineStatusEl.textContent = searchQ || audioFilterOn
+      ? `Showing ${shownCount} of ${totalMsgs} messages (${rawLines.length} lines)`
+      : `Full Chat: ${totalMsgs} messages (${rawLines.length} lines — 100% loaded)`;
   }
 
   function renderManifest(rows) {

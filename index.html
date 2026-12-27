@@ -131,15 +131,26 @@
 
         <div class="divider"></div>
 
-        <h3>Username Replacement (Optional)</h3>
+        <h3>Name &amp; Text Replacement (Chat + .txt Filename)</h3>
         <div class="split-inputs">
           <div class="form-col">
-            <label for="findUser">Find Name</label>
-            <input type="text" id="findUser" placeholder="e.g. OldName" />
+            <label for="renameSelfTo">Rename Sender (You — Right)</label>
+            <input type="text" id="renameSelfTo" placeholder="New sender name (optional)" />
+          </div>
+          <div class="form-col">
+            <label for="renameContactTo">Rename Receiver (Contact — Left)</label>
+            <input type="text" id="renameContactTo" placeholder="New contact name (renames .txt too)" />
+          </div>
+        </div>
+
+        <div class="split-inputs">
+          <div class="form-col">
+            <label for="findUser">Find Any Text / Name</label>
+            <input type="text" id="findUser" placeholder="Word/name to remove everywhere" />
           </div>
           <div class="form-col">
             <label for="replaceUser">Replace With</label>
-            <input type="text" id="replaceUser" placeholder="e.g. Ronit" />
+            <input type="text" id="replaceUser" placeholder="Replacement text" />
           </div>
         </div>
 
@@ -246,6 +257,16 @@
         </div>
 
         <div id="tab-chat" class="tab-pane active">
+          <div class="chat-toolbar">
+            <span id="chatLineStatus" class="chat-line-status">0 messages</span>
+            <div class="chat-toolbar-actions">
+              <input type="text" id="chatSearchInput" class="chat-search" placeholder="Search chat or audio..." />
+              <label class="chat-audio-filter">
+                <input type="checkbox" id="previewAudioOnly" />
+                <span>Audio only</span>
+              </label>
+            </div>
+          </div>
           <div id="chatPreview" class="chat-preview"></div>
         </div>
 
