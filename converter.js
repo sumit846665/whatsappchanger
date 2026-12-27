@@ -1132,76 +1132,45 @@
     const bareDomainRe = /(?<![@\w.\-])(?:[a-z0-9-]+\.)+(?:com|in|org|net|io|co|ai|app|me|ly|space|link|gg|be|dev|xyz|info|biz|uk|us|edu|gov|tv|cc)(?:\/[^\s<>"{}|\\^`\[\]]*)?/gi;
     const hdrRe = /^([\uFEFF\u200E\u200F]*\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?(?:\]\s*|\s*-\s*)(?:[^:\r\n]*?:\s*)?)(.*)$/;
 
-    let removedCount = 0;
-    const stripLineLinks = (str) => {
-      let s = str;
-      const m1 = s.match(schemeUrlRe);
-      if (m1) { removedCount += m1.length; s = s.replace(schemeUrlRe, ''); }
-      const m2 = s.match(bareDomainRe);
-      if (m2) { removedCount += m2.length; s = s.replace(bareDomainRe, ''); }
-      return s.replace(/[ \t]{2,}/g, ' ').trim();
+    const lineHasLink = (str) => {
+      schemeUrlRe.lastIndex = 0;
+      bareDomainRe.lastIndex = 0;
+      return schemeUrlRe.test(str) || bareDomainRe.test(str);
     };
 
+    let removedCount = 0;
     const rawLines = text.split(/\r?\n/);
-    // Group into message blocks so link-only messages drop cleanly without stranding continuation lines
     const blocks = [];
     for (const line of rawLines) {
       const hm = line.match(hdrRe);
       if (hm) {
-        blocks.push({ isMsg: true, prefix: hm[1], bodyLines: [hm[2]], origLine: line });
+        blocks.push({ isMsg: true, lines: [line] });
       } else if (blocks.length > 0 && blocks[blocks.length - 1].isMsg) {
-        blocks[blocks.length - 1].bodyLines.push(line);
+        blocks[blocks.length - 1].lines.push(line);
       } else {
-        blocks.push({ isMsg: false, bodyLines: [line] });
+        blocks.push({ isMsg: false, lines: [line] });
       }
     }
 
     const outLines = [];
     for (const blk of blocks) {
       if (!blk.isMsg) {
-        for (const l of blk.bodyLines) {
-          const hadUrl = schemeUrlRe.test(l) || bareDomainRe.test(l);
-          schemeUrlRe.lastIndex = 0; bareDomainRe.lastIndex = 0;
-          const cleaned = stripLineLinks(l);
-          if (hadUrl && !cleaned) continue;
-          outLines.push(hadUrl ? cleaned : l);
+        for (const l of blk.lines) {
+          if (lineHasLink(l)) {
+            removedCount++;
+            continue;
+          }
+          outLines.push(l);
         }
         continue;
       }
 
-      const cleanedBodies = [];
-      let anyLinkInBlock = false;
-      for (let i = 0; i < blk.bodyLines.length; i++) {
-        const l = blk.bodyLines[i];
-        const hadUrl = schemeUrlRe.test(l) || bareDomainRe.test(l);
-        schemeUrlRe.lastIndex = 0; bareDomainRe.lastIndex = 0;
-        if (hadUrl) anyLinkInBlock = true;
-        const cleaned = hadUrl ? stripLineLinks(l) : l;
-        if (i === 0) {
-          cleanedBodies.push(cleaned);
-        } else if (hadUrl && !cleaned) {
-          continue; // drop continuation line that only held a link
-        } else {
-          cleanedBodies.push(cleaned);
-        }
-      }
-
-      if (!anyLinkInBlock) {
-        outLines.push(blk.origLine, ...blk.bodyLines.slice(1));
+      // Drop the ENTIRE message block (date, time, sender, text, link) if any line contains a link
+      if (blk.lines.some((l) => lineHasLink(l))) {
+        removedCount++;
         continue;
       }
-
-      // Drop leading blank lines in continuation if first body became empty
-      if (!cleanedBodies[0].trim()) {
-        const restNonEmpty = cleanedBodies.slice(1).filter((x) => x.trim() !== '');
-        if (restNonEmpty.length === 0) {
-          // Entire message was just a link -> omit the whole message line
-          continue;
-        }
-        outLines.push(blk.prefix + restNonEmpty[0], ...restNonEmpty.slice(1));
-      } else {
-        outLines.push(blk.prefix + cleanedBodies[0], ...cleanedBodies.slice(1));
-      }
+      outLines.push(...blk.lines);
     }
 
     return { text: outLines.join('\n'), removedCount };
@@ -2198,10 +2167,24 @@
         const sSpan = document.createElement('span');
         sSpan.className = 'chat-sender';
         sSpan.textContent = rec.sender;
+        const metaRight = document.createElement('span');
+        metaRight.className = 'chat-meta-right';
         const tSpan = document.createElement('span');
         tSpan.className = 'chat-time';
         tSpan.textContent = rec.time;
-        meta.append(sSpan, tSpan);
+        metaRight.appendChild(tSpan);
+        if (!audioToken) {
+          const txtDelBtn = document.createElement('button');
+          txtDelBtn.type = 'button';
+          txtDelBtn.className = 'msg-del-btn';
+          txtDelBtn.title = 'Delete this message from .txt';
+          txtDelBtn.textContent = '🗑️';
+          txtDelBtn.addEventListener('click', () => {
+            deleteAudioFromChatAndZip(rec.startLine, rec.endLine, -1);
+          });
+          metaRight.appendChild(txtDelBtn);
+        }
+        meta.append(sSpan, metaRight);
 
         const bodyEl = document.createElement('div');
         if (audioToken) {
@@ -2319,7 +2302,17 @@
         shownCount++;
         const div = document.createElement('div');
         div.className = 'chat-system';
-        div.textContent = rec.text;
+        const sysSpan = document.createElement('span');
+        sysSpan.textContent = rec.text;
+        const sysDelBtn = document.createElement('button');
+        sysDelBtn.type = 'button';
+        sysDelBtn.className = 'msg-del-btn';
+        sysDelBtn.title = 'Delete this line from .txt';
+        sysDelBtn.textContent = '🗑️';
+        sysDelBtn.addEventListener('click', () => {
+          deleteAudioFromChatAndZip(rec.startLine, rec.endLine, -1);
+        });
+        div.append(sysSpan, sysDelBtn);
         frag.appendChild(div);
       }
     }

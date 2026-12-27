@@ -1017,6 +1017,36 @@ select:focus {
   opacity: 0.78;
 }
 
+.chat-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.msg-del-btn {
+  background: transparent;
+  border: 1px solid rgba(241, 92, 109, 0.28);
+  color: #ff8e9b;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 0.68rem;
+  line-height: 1.2;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.msg-del-btn:hover {
+  opacity: 1;
+  background: var(--danger-soft);
+}
+
+.chat-system {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Manifest Table */
 .table-wrap {
   width: 100%;
