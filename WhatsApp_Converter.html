@@ -1201,6 +1201,14 @@ select:focus {
         </label>
 
         <label class="toggle-row">
+          <input type="checkbox" id="stripLinksMode" checked />
+          <span class="toggle-text">
+            <strong>Remove All Links from Chat (.txt)</strong>
+            <small>Default ON: Chat <code>.txt</code> se sabhi links/URLs (<code>https://</code>, <code>http://</code>, <code>www.</code>, domain links) remove kar deta hai.</small>
+          </span>
+        </label>
+
+        <label class="toggle-row">
           <input type="checkbox" id="shiftZipTimestamps" checked />
           <span class="toggle-text">
             <strong>Shift EXIF, Video, Audio &amp; ZIP Metadata</strong>
@@ -2504,6 +2512,86 @@ select:focus {
     return `${s}s (${minDec} min)`;
   }
 
+  function stripLinksFromChat(text) {
+    const schemeUrlRe = /(?:https?:\/\/|ftp:\/\/|www\.)[^\s<>"{}|\\^`\[\]]+/gi;
+    const bareDomainRe = /(?<![@\w.\-])(?:[a-z0-9-]+\.)+(?:com|in|org|net|io|co|ai|app|me|ly|space|link|gg|be|dev|xyz|info|biz|uk|us|edu|gov|tv|cc)(?:\/[^\s<>"{}|\\^`\[\]]*)?/gi;
+    const hdrRe = /^([\uFEFF\u200E\u200F]*\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?(?:\]\s*|\s*-\s*)(?:[^:\r\n]*?:\s*)?)(.*)$/;
+
+    let removedCount = 0;
+    const stripLineLinks = (str) => {
+      let s = str;
+      const m1 = s.match(schemeUrlRe);
+      if (m1) { removedCount += m1.length; s = s.replace(schemeUrlRe, ''); }
+      const m2 = s.match(bareDomainRe);
+      if (m2) { removedCount += m2.length; s = s.replace(bareDomainRe, ''); }
+      return s.replace(/[ \t]{2,}/g, ' ').trim();
+    };
+
+    const rawLines = text.split(/\r?\n/);
+    // Group into message blocks so link-only messages drop cleanly without stranding continuation lines
+    const blocks = [];
+    for (const line of rawLines) {
+      const hm = line.match(hdrRe);
+      if (hm) {
+        blocks.push({ isMsg: true, prefix: hm[1], bodyLines: [hm[2]], origLine: line });
+      } else if (blocks.length > 0 && blocks[blocks.length - 1].isMsg) {
+        blocks[blocks.length - 1].bodyLines.push(line);
+      } else {
+        blocks.push({ isMsg: false, bodyLines: [line] });
+      }
+    }
+
+    const outLines = [];
+    for (const blk of blocks) {
+      if (!blk.isMsg) {
+        for (const l of blk.bodyLines) {
+          const hadUrl = schemeUrlRe.test(l) || bareDomainRe.test(l);
+          schemeUrlRe.lastIndex = 0; bareDomainRe.lastIndex = 0;
+          const cleaned = stripLineLinks(l);
+          if (hadUrl && !cleaned) continue;
+          outLines.push(hadUrl ? cleaned : l);
+        }
+        continue;
+      }
+
+      const cleanedBodies = [];
+      let anyLinkInBlock = false;
+      for (let i = 0; i < blk.bodyLines.length; i++) {
+        const l = blk.bodyLines[i];
+        const hadUrl = schemeUrlRe.test(l) || bareDomainRe.test(l);
+        schemeUrlRe.lastIndex = 0; bareDomainRe.lastIndex = 0;
+        if (hadUrl) anyLinkInBlock = true;
+        const cleaned = hadUrl ? stripLineLinks(l) : l;
+        if (i === 0) {
+          cleanedBodies.push(cleaned);
+        } else if (hadUrl && !cleaned) {
+          continue; // drop continuation line that only held a link
+        } else {
+          cleanedBodies.push(cleaned);
+        }
+      }
+
+      if (!anyLinkInBlock) {
+        outLines.push(blk.origLine, ...blk.bodyLines.slice(1));
+        continue;
+      }
+
+      // Drop leading blank lines in continuation if first body became empty
+      if (!cleanedBodies[0].trim()) {
+        const restNonEmpty = cleanedBodies.slice(1).filter((x) => x.trim() !== '');
+        if (restNonEmpty.length === 0) {
+          // Entire message was just a link -> omit the whole message line
+          continue;
+        }
+        outLines.push(blk.prefix + restNonEmpty[0], ...restNonEmpty.slice(1));
+      } else {
+        outLines.push(blk.prefix + cleanedBodies[0], ...cleanedBodies.slice(1));
+      }
+    }
+
+    return { text: outLines.join('\n'), removedCount };
+  }
+
   // --- DOM Elements ---
   const dropzone = document.getElementById('dropzone');
   const zipInput = document.getElementById('zipInput');
@@ -2518,6 +2606,7 @@ select:focus {
   const audioOnlyMode = document.getElementById('audioOnlyMode');
   const onlyMyAudioMode = document.getElementById('onlyMyAudioMode');
   const pruneDeletedRefs = document.getElementById('pruneDeletedRefs');
+  const stripLinksMode = document.getElementById('stripLinksMode');
   const shiftZipTimestamps = document.getElementById('shiftZipTimestamps');
   const renameSelfToInput = document.getElementById('renameSelfTo');
   const renameContactToInput = document.getElementById('renameContactTo');
@@ -2713,6 +2802,7 @@ select:focus {
       const onlyAudio = audioOnlyMode.checked;
       const onlyMyAudio = onlyMyAudioMode.checked;
       const pruneRefs = pruneDeletedRefs.checked;
+      const stripLinks = stripLinksMode.checked;
       const shiftZipDt = dateShiftEnabled && shiftZipTimestamps.checked;
       const renameSelfTo = renameSelfToInput.value.trim();
       const renameContactTo = renameContactToInput.value.trim();
@@ -2737,6 +2827,7 @@ select:focus {
       let selfAudioCount = 0;
       let datesShiftedCount = 0;
       let userReplacedCount = 0;
+      let linksRemovedCount = 0;
       const shiftedDatesSet = new Set();
       let previewChatText = '';
       let previewTxtName = '';
@@ -2929,6 +3020,13 @@ select:focus {
           while ((lm = lineRe.exec(text)) !== null) {
             shiftedDatesSet.add(`${lm[2]}/${lm[3]}/${lm[4]}`);
           }
+        }
+
+        // Strip all links/URLs from chat .txt (default ON)
+        if (stripLinks) {
+          const linkRes = stripLinksFromChat(text);
+          text = linkRes.text;
+          linksRemovedCount += linkRes.removedCount;
         }
 
         // Apply all name/text replacements across BOTH .txt text AND .txt filename
@@ -3166,13 +3264,14 @@ select:focus {
 
       if (lastFormatInfo && lastFormatInfo.reason) {
         const modeNote = dateShiftEnabled ? '' : ' • Date Changer OFF (cleanup/stats only)';
+        const linksNote = linksRemovedCount > 0 ? ` • ${linksRemovedCount} link(s) removed from chat` : '';
         const dedupeNote = dedupedCount > 0 ? ` • ${dedupedCount} duplicate filename(s) auto-renamed` : '';
         const contactAudioNote = removedContactAudioCount > 0
           ? ` • ${removedContactAudioCount} contact audio removed from ZIP (.txt untouched)`
           : '';
         formatNotice.textContent = (lastFormatInfo.autoCorrected
           ? `⚠️ ${lastFormatInfo.reason}`
-          : `✓ ${lastFormatInfo.reason}`) + modeNote + dedupeNote + contactAudioNote;
+          : `✓ ${lastFormatInfo.reason}`) + modeNote + linksNote + dedupeNote + contactAudioNote;
         formatNotice.classList.toggle('warn', !!lastFormatInfo.autoCorrected || dedupedCount > 0);
         formatNotice.classList.remove('hidden');
       } else {
