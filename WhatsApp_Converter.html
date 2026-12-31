@@ -1128,9 +1128,6 @@ select:focus {
         <p class="subtitle">100% Client-Side • Zero Upload • Chat, Audio &amp; ZIP Metadata Time-Shifter</p>
       </div>
     </div>
-    <div class="topbar-badges">
-      <span class="badge badge-secure">Offline Ready</span>
-    </div>
   </header>
 
   <main class="split-workspace">
@@ -1162,7 +1159,7 @@ select:focus {
           <input type="checkbox" id="enableDateShift" checked />
           <span class="toggle-text">
             <strong>Enable Date Changer</strong>
-            <small>Off karne par dates, filenames aur metadata change nahi honge — sirf extra remove &amp; audio count/stats chalega.</small>
+            <small>When turned off, dates, filenames, and metadata remain unchanged — only media cleanup and audio count/stats will run.</small>
           </span>
         </label>
 
@@ -1170,7 +1167,7 @@ select:focus {
           <div class="form-row">
             <label for="monthsBack">Shift Dates Back (Months)</label>
             <div class="input-with-unit">
-              <input type="number" id="monthsBack" min="0" max="120" value="2" />
+              <input type="number" id="monthsBack" min="0" max="120" value="3" />
               <span>months back</span>
             </div>
           </div>
@@ -1178,21 +1175,13 @@ select:focus {
           <div class="split-inputs">
             <div class="form-col">
               <label for="jitterMin">Random Jitter Min (Days)</label>
-              <input type="number" id="jitterMin" min="-30" max="30" value="-4" />
+              <input type="number" id="jitterMin" min="-30" max="30" value="17" />
             </div>
             <div class="form-col">
               <label for="jitterMax">Random Jitter Max (Days)</label>
               <input type="number" id="jitterMax" min="-30" max="30" value="2" />
             </div>
           </div>
-
-          <label class="toggle-row">
-            <input type="checkbox" id="preserveOrder" checked />
-            <span class="toggle-text">
-              <strong>Preserve Chronological Order</strong>
-              <small>Randomly jitter each date within range while keeping dates in realistic order &amp; respecting 28/29/30/31-day months.</small>
-            </span>
-          </label>
         </div>
 
         <div class="form-row">
@@ -1210,7 +1199,7 @@ select:focus {
           <input type="checkbox" id="audioOnlyMode" checked />
           <span class="toggle-text">
             <strong>ZIP: Keep Only .txt &amp; Audio</strong>
-            <small>Output ZIP mein sirf <code>.txt</code> chat &amp; audio (<code>.opus</code>, <code>.m4a</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.aac</code>, <code>.wav</code>) rakhta hai. Photos, videos &amp; docs ZIP se delete ho jaate hain.</small>
+            <small>Keeps only <code>.txt</code> chat and audio files (<code>.opus</code>, <code>.m4a</code>, <code>.mp3</code>, <code>.ogg</code>, <code>.aac</code>, <code>.wav</code>) in the output ZIP. Photos, videos, and documents are removed from the ZIP.</small>
           </span>
         </label>
 
@@ -1218,7 +1207,7 @@ select:focus {
           <input type="checkbox" id="onlyMyAudioMode" />
           <span class="toggle-text">
             <strong>Keep Only My Audio (Remove Contact's Audio)</strong>
-            <small>Tick karne par sirf aapke (sender ke) audio files ZIP mein rahenge — saamne wale ke audio ZIP se delete ho jaayenge. Chat <code>.txt</code> par koi effect nahi padega.</small>
+            <small>When checked, only your (sender) audio files remain in the ZIP — the contact's audio files are removed from the ZIP without affecting the chat <code>.txt</code>.</small>
           </span>
         </label>
 
@@ -1226,7 +1215,7 @@ select:focus {
           <input type="checkbox" id="pruneDeletedRefs" />
           <span class="toggle-text">
             <strong>Clean Deleted Media Lines in Chat</strong>
-            <small>Unchecked (Default): Full chat <code>.txt</code> intact rahega — photos/videos/docs sirf ZIP se hatenge.</small>
+            <small>Unchecked (Default): Keeps the full chat <code>.txt</code> intact while removing photos, videos, and documents only from the ZIP.</small>
           </span>
         </label>
 
@@ -1234,7 +1223,7 @@ select:focus {
           <input type="checkbox" id="stripLinksMode" checked />
           <span class="toggle-text">
             <strong>Remove Entire Link Messages from Chat (.txt)</strong>
-            <small>Default ON: Jis bhi chat message mein link/URL ho (<code>https://</code>, <code>http://</code>, <code>www.</code>, domain links), woh poora message (date, sender, text + link) <code>.txt</code> se gayab ho jaata hai.</small>
+            <small>Default ON: Any chat message containing a link/URL (<code>https://</code>, <code>http://</code>, <code>www.</code>, or domain links) is completely removed (date, sender, text, and link) from the <code>.txt</code> file.</small>
           </span>
         </label>
 
@@ -2644,7 +2633,6 @@ select:focus {
   const monthsBackInput = document.getElementById('monthsBack');
   const jitterMinInput = document.getElementById('jitterMin');
   const jitterMaxInput = document.getElementById('jitterMax');
-  const preserveOrderInput = document.getElementById('preserveOrder');
   const dateFormatHint = document.getElementById('dateFormatHint');
   const audioOnlyMode = document.getElementById('audioOnlyMode');
   const onlyMyAudioMode = document.getElementById('onlyMyAudioMode');
@@ -2841,7 +2829,7 @@ select:focus {
       const monthsBack = dateShiftEnabled ? Math.max(0, parseInt(monthsBackInput.value || '0', 10)) : 0;
       const jitterMin = dateShiftEnabled ? parseInt(jitterMinInput.value || '0', 10) : 0;
       const jitterMax = dateShiftEnabled ? parseInt(jitterMaxInput.value || '0', 10) : 0;
-      const preserveOrder = preserveOrderInput.checked;
+      const preserveOrder = true;
       const onlyAudio = audioOnlyMode.checked;
       const onlyMyAudio = onlyMyAudioMode.checked;
       const pruneRefs = pruneDeletedRefs.checked;

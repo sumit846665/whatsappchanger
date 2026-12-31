@@ -1229,7 +1229,6 @@
   const monthsBackInput = document.getElementById('monthsBack');
   const jitterMinInput = document.getElementById('jitterMin');
   const jitterMaxInput = document.getElementById('jitterMax');
-  const preserveOrderInput = document.getElementById('preserveOrder');
   const dateFormatHint = document.getElementById('dateFormatHint');
   const audioOnlyMode = document.getElementById('audioOnlyMode');
   const onlyMyAudioMode = document.getElementById('onlyMyAudioMode');
@@ -1426,7 +1425,7 @@
       const monthsBack = dateShiftEnabled ? Math.max(0, parseInt(monthsBackInput.value || '0', 10)) : 0;
       const jitterMin = dateShiftEnabled ? parseInt(jitterMinInput.value || '0', 10) : 0;
       const jitterMax = dateShiftEnabled ? parseInt(jitterMaxInput.value || '0', 10) : 0;
-      const preserveOrder = preserveOrderInput.checked;
+      const preserveOrder = true;
       const onlyAudio = audioOnlyMode.checked;
       const onlyMyAudio = onlyMyAudioMode.checked;
       const pruneRefs = pruneDeletedRefs.checked;
