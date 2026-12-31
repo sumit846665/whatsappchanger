@@ -1254,6 +1254,13 @@
   const chatPreview = document.getElementById('chatPreview');
   const manifestBody = document.getElementById('manifestBody');
   const deletedList = document.getElementById('deletedList');
+  const downloadConfirmModal = document.getElementById('downloadConfirmModal');
+  const downloadConfirmTitle = document.getElementById('downloadConfirmTitle');
+  const downloadConfirmMessage = document.getElementById('downloadConfirmMessage');
+  const downloadCancelBtn = document.getElementById('downloadCancelBtn');
+  const downloadProceedBtn = document.getElementById('downloadProceedBtn');
+
+  const MIN_SENDER_BEFORE_CUTOFF_SEC = 12 * 60;
 
   let loadedFile = null;
   let convertedBlob = null;
@@ -1302,12 +1309,7 @@
     return `${d} ${months[(m - 1)] || m} ${y}`;
   }
 
-  function updateCutoffBreakdown() {
-    if (!lastAudioItems.length) {
-      audioBreakdownCard.classList.add('hidden');
-      return;
-    }
-    audioBreakdownCard.classList.remove('hidden');
+  function getCutoffStats() {
     let selfFiles = 0, selfSec = 0, contactFiles = 0, contactSec = 0;
     let befSelfFiles = 0, befSelfSec = 0, befContactFiles = 0, befContactSec = 0;
     let aftSelfFiles = 0, aftSelfSec = 0, aftContactFiles = 0, aftContactSec = 0;
@@ -1341,8 +1343,28 @@
       }
     }
 
-    const selfName = lastSelfLabel || 'Sender';
-    const contactName = lastContactLabel || 'Receiver';
+    return {
+      cutoffLabel,
+      selfName: lastSelfLabel || 'Sender',
+      contactName: lastContactLabel || 'Receiver',
+      selfFiles, selfSec, contactFiles, contactSec,
+      befSelfFiles, befSelfSec, befContactFiles, befContactSec,
+      aftSelfFiles, aftSelfSec, aftContactFiles, aftContactSec,
+    };
+  }
+
+  function updateCutoffBreakdown() {
+    if (!lastAudioItems.length) {
+      audioBreakdownCard.classList.add('hidden');
+      return;
+    }
+    audioBreakdownCard.classList.remove('hidden');
+    const {
+      cutoffLabel, selfName, contactName,
+      selfFiles, selfSec, contactFiles, contactSec,
+      befSelfFiles, befSelfSec, befContactFiles, befContactSec,
+      aftSelfFiles, aftSelfSec, aftContactFiles, aftContactSec,
+    } = getCutoffStats();
 
     document.getElementById('bdSelfName').textContent = selfName;
     document.getElementById('bdSelfTotal').textContent = formatTotalDuration(selfSec);
@@ -2109,7 +2131,7 @@
   });
 
   // --- Download ---
-  downloadBtn.addEventListener('click', () => {
+  function triggerZipDownload() {
     if (!convertedBlob) return;
     const url = URL.createObjectURL(convertedBlob);
     const a = document.createElement('a');
@@ -2120,6 +2142,49 @@
     a.remove();
     URL.revokeObjectURL(url);
     sendConverterLog('download', convertedFileName, loadedFile ? loadedFile.name : '');
+  }
+
+  function closeDownloadConfirmModal() {
+    if (downloadConfirmModal) downloadConfirmModal.classList.add('hidden');
+  }
+
+  if (downloadCancelBtn) {
+    downloadCancelBtn.addEventListener('click', closeDownloadConfirmModal);
+  }
+  if (downloadProceedBtn) {
+    downloadProceedBtn.addEventListener('click', () => {
+      closeDownloadConfirmModal();
+      triggerZipDownload();
+    });
+  }
+  if (downloadConfirmModal) {
+    downloadConfirmModal.addEventListener('click', (e) => {
+      if (e.target === downloadConfirmModal) closeDownloadConfirmModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !downloadConfirmModal.classList.contains('hidden')) {
+        closeDownloadConfirmModal();
+      }
+    });
+  }
+
+  downloadBtn.addEventListener('click', () => {
+    if (!convertedBlob) return;
+    const stats = getCutoffStats();
+    if (stats.befSelfSec >= MIN_SENDER_BEFORE_CUTOFF_SEC) {
+      triggerZipDownload();
+      return;
+    }
+
+    if (downloadConfirmModal && downloadConfirmMessage && downloadConfirmTitle) {
+      downloadConfirmTitle.textContent = `Sender Audio Under 12 Min Before ${stats.cutoffLabel}`;
+      downloadConfirmMessage.textContent =
+        `Sender (${stats.selfName}) audio before ${stats.cutoffLabel} is ${formatTotalDuration(stats.befSelfSec)} (${stats.befSelfFiles} file${stats.befSelfFiles === 1 ? '' : 's'}), which is less than 12 minutes. Do you still want to download this ZIP?`;
+      downloadConfirmModal.classList.remove('hidden');
+      if (downloadProceedBtn) downloadProceedBtn.focus();
+    } else if (window.confirm(`Sender (${stats.selfName}) audio before ${stats.cutoffLabel} is ${formatTotalDuration(stats.befSelfSec)} (under 12 minutes). Do you still want to download this ZIP?`)) {
+      triggerZipDownload();
+    }
   });
 
   // --- Renderers ---

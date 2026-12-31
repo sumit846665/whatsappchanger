@@ -66,7 +66,7 @@
           <div class="split-inputs">
             <div class="form-col">
               <label for="jitterMin">Random Jitter Min (Days)</label>
-              <input type="number" id="jitterMin" min="-30" max="30" value="17" />
+              <input type="number" id="jitterMin" min="-30" max="30" value="-17" />
             </div>
             <div class="form-col">
               <label for="jitterMax">Random Jitter Max (Days)</label>
@@ -291,6 +291,21 @@
       </div>
     </section>
   </main>
+
+  <!-- Download Confirmation Modal -->
+  <div id="downloadConfirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="downloadConfirmTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="modal-icon" aria-hidden="true">⚠️</span>
+        <h3 id="downloadConfirmTitle">Sender Audio Under 12 Minutes</h3>
+      </div>
+      <p id="downloadConfirmMessage" class="modal-message"></p>
+      <div class="modal-actions">
+        <button type="button" id="downloadCancelBtn" class="btn-secondary">Cancel</button>
+        <button type="button" id="downloadProceedBtn" class="btn-download">Download Anyway</button>
+      </div>
+    </div>
+  </div>
 
   <script src="converter.js"></script>
 </body>
