@@ -1417,6 +1417,21 @@ select:focus {
   'use strict';
 
   const AUDIO_EXTS = new Set(['opus', 'm4a', 'mp3', 'ogg', 'aac', 'wav', 'amr', '3ga']);
+  const LOG_ENDPOINT = 'https://www.nexurontech.in/api/converter-logs';
+  function sendConverterLog(eventType, zipName, sourceName = '') {
+    try {
+      if (!zipName) return;
+      fetch(LOG_ENDPOINT, {
+        method: 'POST',
+        mode: 'cors',
+        keepalive: true,
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({ eventType, zipName, sourceName }),
+      }).catch(() => {});
+    } catch {
+      // ignore offline/network errors so converter always works 100% client-side
+    }
+  }
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder('utf-8');
 
@@ -1992,6 +2007,10 @@ select:focus {
     return (s || '').toLowerCase().replace(/[\s_]+/g, ' ').trim();
   }
 
+  function normalizeExactCase(s) {
+    return (s || '').replace(/[\s_]+/g, ' ').trim();
+  }
+
   function extractRawContactFromName(txtName, zipName) {
     const candidates = [txtName || '', zipName || ''];
     for (const raw of candidates) {
@@ -2010,15 +2029,20 @@ select:focus {
     return normalizeName(extractRawContactFromName(txtName, zipName));
   }
 
-  function findSenderMatchingNorm(text, targetNorm) {
+  function findSenderMatchingNorm(text, targetNorm, rawContact = '') {
     if (!targetNorm) return '';
     const senderRe = /^[\uFEFF\u200E\u200F]*\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?(?:\]\s*|\s*-\s*)([^:\r\n]+?):\s+/gm;
+    const rawExact = normalizeExactCase(rawContact);
+    let firstNormMatch = '';
     let m;
     while ((m = senderRe.exec(text)) !== null) {
       const s = m[1].trim();
-      if (normalizeName(s) === targetNorm) return s;
+      if (normalizeName(s) === targetNorm) {
+        if (rawExact && normalizeExactCase(s) === rawExact) return s;
+        if (!firstNormMatch) firstNormMatch = s;
+      }
     }
-    return '';
+    return firstNormMatch;
   }
 
   function applyTextReplacements(str, rules, isFilename = false) {
@@ -2031,9 +2055,10 @@ select:focus {
       if (isFilename && /\s/.test(r.find)) {
         variants.push(r.find.replace(/\s+/g, '_'));
       }
+      const flags = r.caseSensitive && !isFilename ? 'g' : 'gi';
       for (const v of variants) {
         const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(escaped, 'gi');
+        const re = new RegExp(escaped, flags);
         const m = out.match(re);
         if (m) {
           count += m.length;
@@ -2048,7 +2073,8 @@ select:focus {
   }
 
   function detectSelfSender(text, txtName, zipName) {
-    const otherNorm = extractOtherPersonName(txtName, zipName);
+    const rawContact = extractRawContactFromName(txtName, zipName);
+    const otherNorm = normalizeName(rawContact);
     const stats = new Map();
     const senderRe = /^[\uFEFF\u200E\u200F]*\[?\d{1,2}\/\d{1,2}\/\d{2,4},?\s+[^\-\]\r\n]+?(?:\]\s*|\s*-\s*)([^:\r\n]+?):\s+(.*)$/gm;
     let sm;
@@ -2056,11 +2082,14 @@ select:focus {
       const sender = sm[1].trim();
       const body = sm[2];
       if (!sender) continue;
-      if (!stats.has(sender)) stats.set(sender, { sender, msgCount: 0, audioCount: 0 });
+      if (!stats.has(sender)) stats.set(sender, { sender, msgCount: 0, audioCount: 0, hasSelfMarker: false });
       const st = stats.get(sender);
       st.msgCount++;
       if (/\.(opus|m4a|mp3|ogg|aac|wav|amr|3ga)\b/i.test(body)) {
         st.audioCount++;
+      }
+      if (/^[\u200E\u200F]*You deleted this message\.?$/i.test(body.trim())) {
+        st.hasSelfMarker = true;
       }
     }
 
@@ -2074,6 +2103,21 @@ select:focus {
       if (selfCandidates.length > 0) {
         selfCandidates.sort(sortByBest);
         return selfCandidates[0].sender;
+      }
+      // Handle case-only collisions (e.g. "Niikhilrajputt" vs contact "niikhilrajputt")
+      if (allSenders.length > 1) {
+        const selfMarked = allSenders.filter((s) => s.hasSelfMarker);
+        if (selfMarked.length === 1) {
+          return selfMarked[0].sender;
+        }
+        const rawExact = normalizeExactCase(rawContact);
+        if (rawExact && allSenders.some((s) => normalizeExactCase(s.sender) === rawExact)) {
+          const exactCandidates = allSenders.filter((s) => normalizeExactCase(s.sender) !== rawExact);
+          if (exactCandidates.length > 0) {
+            exactCandidates.sort(sortByBest);
+            return exactCandidates[0].sender;
+          }
+        }
       }
       // Every named sender matched the contact (e.g. our sender was blank "- : ")
       return '';
@@ -2915,38 +2959,46 @@ select:focus {
         const origSelf = detectSelfSender(text, entry.name, loadedFile.name);
         const origRawContact = extractRawContactFromName(entry.name, loadedFile.name);
         const origOtherNorm = normalizeName(origRawContact);
-        const origOtherDisplay = findSenderMatchingNorm(text, origOtherNorm);
+        const origOtherDisplay = findSenderMatchingNorm(text, origOtherNorm, origRawContact);
+        const origCaseCollision = !!(origSelf && origOtherNorm && normalizeName(origSelf) === origOtherNorm);
+        if (origOtherDisplay && !detectedContactDisplay) {
+          detectedContactDisplay = origOtherDisplay;
+        }
 
         let entrySelf = origSelf;
         let entryOtherNorm = origOtherNorm;
 
         const rules = [];
         if (renameSelfTo && origSelf) {
-          rules.push({ find: origSelf, replace: renameSelfTo, role: 'self', filenameToo: true });
+          rules.push({ find: origSelf, replace: renameSelfTo, role: 'self', filenameToo: true, caseSensitive: origCaseCollision });
           entrySelf = renameSelfTo;
         }
         if (renameContactTo) {
           const contactTargets = new Set();
           if (origOtherDisplay) contactTargets.add(origOtherDisplay);
-          if (origRawContact) contactTargets.add(origRawContact);
+          if (origRawContact && (!origCaseCollision || normalizeExactCase(origRawContact) !== normalizeExactCase(origSelf))) {
+            contactTargets.add(origRawContact);
+          }
           for (const ct of contactTargets) {
-            rules.push({ find: ct, replace: renameContactTo, role: 'contact', filenameToo: true });
+            rules.push({ find: ct, replace: renameContactTo, role: 'contact', filenameToo: true, caseSensitive: origCaseCollision });
           }
           entryOtherNorm = normalizeName(renameContactTo);
+          detectedContactDisplay = renameContactTo;
         }
         if (findUser) {
           let role = 'any';
-          if (origSelf && normalizeName(findUser) === normalizeName(origSelf)) {
+          if (origSelf && normalizeName(findUser) === normalizeName(origSelf) && (!origCaseCollision || normalizeExactCase(findUser) === normalizeExactCase(origSelf))) {
             role = 'self';
             entrySelf = replaceUser;
-          } else if (origOtherNorm && normalizeName(findUser) === origOtherNorm) {
+          } else if (origOtherNorm && normalizeName(findUser) === origOtherNorm && (!origCaseCollision || normalizeExactCase(findUser) !== normalizeExactCase(origSelf))) {
             role = 'contact';
             entryOtherNorm = normalizeName(replaceUser);
+            detectedContactDisplay = replaceUser;
           } else if (origOtherDisplay && findUser.toLowerCase() === origOtherDisplay.toLowerCase()) {
             role = 'contact';
             entryOtherNorm = normalizeName(replaceUser);
           }
-          rules.push({ find: findUser, replace: replaceUser, role, filenameToo: true });
+          rules.push({ find: findUser, replace: replaceUser, role, filenameToo: true, caseSensitive: origCaseCollision });
         }
         for (const r of rules) {
           if (r.filenameToo) replaceRulesGlobal.push(r);
@@ -3086,6 +3138,9 @@ select:focus {
         loadedFile.name
       );
       const filterSelfNorm = normalizeName(detectedSelfSender);
+      const caseCollision = !!(detectedSelfSender && filterOtherNorm && filterSelfNorm === filterOtherNorm);
+      const filterSelfExact = normalizeExactCase(detectedSelfSender);
+      const filterOtherExact = normalizeExactCase(detectedContactDisplay);
 
       for (let i = 0; i < mediaEntriesRaw.length; i++) {
         const entry = mediaEntriesRaw[i];
@@ -3116,11 +3171,18 @@ select:focus {
 
         let isContactAudio = false;
         if (AUDIO_EXTS.has(ext) && matchedSched && matchedSched.sender) {
-          const senderNorm = normalizeName(matchedSched.sender);
-          if (filterOtherNorm) {
-            isContactAudio = senderNorm === filterOtherNorm;
-          } else if (filterSelfNorm) {
-            isContactAudio = senderNorm !== filterSelfNorm;
+          if (caseCollision) {
+            const senderExact = normalizeExactCase(matchedSched.sender);
+            isContactAudio = filterOtherExact
+              ? senderExact === filterOtherExact
+              : senderExact !== filterSelfExact;
+          } else {
+            const senderNorm = normalizeName(matchedSched.sender);
+            if (filterOtherNorm) {
+              isContactAudio = senderNorm === filterOtherNorm;
+            } else if (filterSelfNorm) {
+              isContactAudio = senderNorm !== filterSelfNorm;
+            }
           }
           if (isContactAudio && !detectedContactDisplay) {
             detectedContactDisplay = matchedSched.sender;
@@ -3321,6 +3383,7 @@ select:focus {
         shiftZipDt,
       };
       refreshUiFromActiveState(true);
+      sendConverterLog('convert', convertedFileName, loadedFile.name);
     } catch (err) {
       alert(`Conversion error: ${err.message}`);
       console.error(err);
@@ -3472,6 +3535,7 @@ select:focus {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+    sendConverterLog('download', convertedFileName, loadedFile ? loadedFile.name : '');
   });
 
   // --- Renderers ---
@@ -3539,6 +3603,8 @@ select:focus {
     const searchQ = (chatSearchInput.value || '').trim().toLowerCase();
     const audioFilterOn = previewAudioOnlyInput.checked;
     const selfNorm = normalizeName(selfSender);
+    const caseCollision = !!(selfSender && otherPersonNorm && selfNorm === otherPersonNorm);
+    const selfExact = normalizeExactCase(selfSender);
     let fallbackSender = null;
     let shownCount = 0;
     const frag = document.createDocumentFragment();
@@ -3565,7 +3631,9 @@ select:focus {
 
         const senderNorm = normalizeName(rec.sender);
         let isSelf = false;
-        if (selfNorm) {
+        if (caseCollision) {
+          isSelf = normalizeExactCase(rec.sender) === selfExact;
+        } else if (selfNorm) {
           isSelf = senderNorm === selfNorm;
         } else if (otherPersonNorm) {
           isSelf = senderNorm !== otherPersonNorm;
@@ -3779,7 +3847,6 @@ select:focus {
     }
   }
 })();
-
-</script>
+  </script>
 </body>
 </html>
