@@ -142,7 +142,7 @@
         flags,
         dateTime: decodeDosDateTime(dosTime, dosDate),
         data,
-        isDir: name.endsWith('/'),
+        isDir: name.endsWith('/') || name.endsWith('\\'),
       });
 
       cdOffset += 46 + nameLen + extraLen + commentLen;
@@ -596,10 +596,20 @@
     return (s || '').replace(/[\s_]+/g, ' ').trim();
   }
 
+  function getBaseName(path) {
+    return (path || '').split(/[\\/]/).pop();
+  }
+
+  function isMacJunkEntry(name) {
+    const norm = (name || '').replace(/\\/g, '/');
+    const base = getBaseName(norm);
+    return norm.startsWith('__MACOSX/') || norm.includes('/__MACOSX/') || base.startsWith('._') || base === '.DS_Store';
+  }
+
   function extractRawContactFromName(txtName, zipName) {
     const candidates = [txtName || '', zipName || ''];
     for (const raw of candidates) {
-      let base = raw.split('/').pop().replace(/\.(txt|zip)$/i, '');
+      let base = getBaseName(raw).replace(/\.(txt|zip)$/i, '');
       base = base.replace(/[\s_]*\(\d+\)\s*$/, '').trim();
       const m = base.match(/^WhatsApp[\s_]+Chat[\s_]+(?:with|-)[\s_]*(.+)$/i);
       if (m && m[1]) {
@@ -714,7 +724,7 @@
   }
 
   function parseMediaDateFromName(name) {
-    const base = (name || '').split('/').pop();
+    const base = getBaseName(name);
     const andM = base.match(/^[A-Z]{2,5}-(\d{4})(\d{2})(\d{2})-WA\d+\.[^.]+$/i);
     if (andM) return { year: parseInt(andM[1], 10), month: parseInt(andM[2], 10), day: parseInt(andM[3], 10) };
     const iosM = base.match(/^\d+-[A-Z]+-(\d{4})-(\d{2})-(\d{2})-\d{2}-\d{2}-\d{2}\.[^.]+$/i);
@@ -749,8 +759,9 @@
   }
 
   function getExt(filename) {
-    const dot = filename.lastIndexOf('.');
-    return dot >= 0 ? filename.slice(dot + 1).toLowerCase() : '';
+    const base = getBaseName(filename);
+    const dot = base.lastIndexOf('.');
+    return dot >= 0 ? base.slice(dot + 1).toLowerCase() : '';
   }
 
   function formatBytes(bytes) {
@@ -1495,13 +1506,13 @@
       };
 
       for (const entry of entries) {
-        if (entry.isDir) continue;
+        if (entry.isDir || isMacJunkEntry(entry.name)) continue;
         const ext = getExt(entry.name);
         const isTxt = ext === 'txt';
         const isAudio = AUDIO_EXTS.has(ext);
 
         if (onlyAudio && !isTxt && !isAudio) {
-          const delBase = entry.name.split('/').pop();
+          const delBase = getBaseName(entry.name);
           deletedNames.add(delBase);
           deletedItems.push({ name: delBase, tag: 'DELETED' });
           continue;
@@ -1550,6 +1561,7 @@
       const txtEntriesRaw = rawKept.filter((e) => getExt(e.name) === 'txt');
       const mediaEntriesRaw = rawKept.filter((e) => getExt(e.name) !== 'txt');
       const processedTxt = [];
+      const usedTxtNames = new Set();
       const mediaScheduleByName = new Map();
       const replaceRulesGlobal = [];
       let latestChatDt = null;
@@ -1692,9 +1704,12 @@
           text = resTxt.text;
           userReplacedCount += resTxt.count;
         }
-        const txtFinalName = rules.length > 0
-          ? applyTextReplacements(entry.name, rules, true).text
-          : entry.name;
+        const txtBaseName = getBaseName(entry.name);
+        let txtFinalName = rules.length > 0
+          ? applyTextReplacements(txtBaseName, rules, true).text
+          : txtBaseName;
+        txtFinalName = nextUniqueMediaName(txtFinalName, usedTxtNames);
+        usedTxtNames.add(txtFinalName);
 
         const sched = extractMediaScheduleFromText(text, order);
         for (const [fname, list] of sched.byName.entries()) {
@@ -1727,7 +1742,8 @@
       // Pass 2B: Process audio & kept media entries using exact chat timestamps & deduplicating names
       // Pre-seed usedOutNames with all shifted target names so disambiguation never steals another real file's name.
       const mediaDesiredNames = mediaEntriesRaw.map((e) => {
-        let n = dateShiftEnabled ? shiftMediaFilename(e.name, monthsBack, dateMap) : e.name;
+        const base = getBaseName(e.name);
+        let n = dateShiftEnabled ? shiftMediaFilename(base, monthsBack, dateMap) : base;
         if (replaceRulesGlobal.length > 0) n = applyTextReplacements(n, replaceRulesGlobal, true).text;
         return n;
       });
@@ -1752,7 +1768,7 @@
         const entry = mediaEntriesRaw[i];
         const ext = getExt(entry.name);
         const desiredName = mediaDesiredNames[i];
-        const desiredBase = desiredName.split('/').pop();
+        const desiredBase = getBaseName(desiredName);
         const occIdx = mediaOccurrenceCursor.get(desiredBase) || 0;
         mediaOccurrenceCursor.set(desiredBase, occIdx + 1);
 
@@ -1764,7 +1780,7 @@
           usedOutNames.add(finalName);
         }
         assignedOutNames.add(finalName);
-        const finalBase = finalName.split('/').pop();
+        const finalBase = getBaseName(finalName);
         if (finalBase !== desiredBase) dedupedCount++;
 
         if (!occurrenceRenames.has(desiredBase)) occurrenceRenames.set(desiredBase, []);
@@ -2100,7 +2116,7 @@
     // 2. Remove the audio file from ZIP if linked & no remaining line references it
     if (linkedMediaIndex >= 0 && activeState.mediaItems[linkedMediaIndex]) {
       const mItem = activeState.mediaItems[linkedMediaIndex];
-      const baseName = mItem.name.split('/').pop();
+      const baseName = getBaseName(mItem.name);
       const stillReferenced = lines.some((l) => l.includes(baseName));
       if (!stillReferenced) {
         if (mItem.blobUrl) URL.revokeObjectURL(mItem.blobUrl);
@@ -2243,7 +2259,7 @@
     // Build occurrence lookup to link audio bubbles to exact mediaItems
     const mediaByBase = new Map();
     for (let mi = 0; mi < mediaItems.length; mi++) {
-      const base = mediaItems[mi].name.split('/').pop();
+      const base = getBaseName(mediaItems[mi].name);
       if (!mediaByBase.has(base)) mediaByBase.set(base, []);
       mediaByBase.get(base).push(mi);
     }
