@@ -596,6 +596,18 @@
     return (s || '').replace(/[\s_]+/g, ' ').trim();
   }
 
+  function stripSenderEmojisAndSymbols(name) {
+    if (!name) return '';
+    const cleaned = name
+      .replace(/[0-9#*]\uFE0F?\u20E3/g, '')
+      .replace(/[\u200B-\u200F\u2060\uFE00-\uFE0F\uFEFF\u20E3\u{E0020}-\u{E007F}]/gu, '')
+      .replace(/\p{Emoji_Presentation}|\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\p{So}|\p{Sk}|[\uA9C1-\uA9CD\u0F00-\u0F17]/gu, '')
+      .replace(/^[\s~•·|]+|[\s~•·|]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned || name.trim();
+  }
+
   function getBaseName(path) {
     return (path || '').split(/[\\/]/).pop();
   }
@@ -1246,6 +1258,7 @@
   const pruneDeletedRefs = document.getElementById('pruneDeletedRefs');
   const stripLinksMode = document.getElementById('stripLinksMode');
   const shiftZipTimestamps = document.getElementById('shiftZipTimestamps');
+  const stripSenderEmojisMode = document.getElementById('stripSenderEmojisMode');
   const renameSelfToInput = document.getElementById('renameSelfTo');
   const renameContactToInput = document.getElementById('renameContactTo');
   const findUserInput = document.getElementById('findUser');
@@ -1464,6 +1477,7 @@
       const pruneRefs = pruneDeletedRefs.checked;
       const stripLinks = stripLinksMode.checked;
       const shiftZipDt = dateShiftEnabled && shiftZipTimestamps.checked;
+      const stripSenderEmojis = !!(stripSenderEmojisMode && stripSenderEmojisMode.checked);
       const renameSelfTo = renameSelfToInput.value.trim();
       const renameContactTo = renameContactToInput.value.trim();
       const findUser = findUserInput.value.trim();
@@ -1587,9 +1601,10 @@
         let entryOtherNorm = origOtherNorm;
 
         const rules = [];
-        if (renameSelfTo && origSelf) {
-          rules.push({ find: origSelf, replace: renameSelfTo, role: 'self', filenameToo: true, caseSensitive: origCaseCollision });
-          entrySelf = renameSelfTo;
+        const effectiveRenameSelf = renameSelfTo || (stripSenderEmojis && origSelf ? stripSenderEmojisAndSymbols(origSelf) : '');
+        if (effectiveRenameSelf && origSelf && effectiveRenameSelf !== origSelf) {
+          rules.push({ find: origSelf, replace: effectiveRenameSelf, role: 'self', filenameToo: true, caseSensitive: origCaseCollision });
+          entrySelf = effectiveRenameSelf;
         }
         if (renameContactTo) {
           const contactTargets = new Set();
