@@ -1936,8 +1936,13 @@
       convertedBlob = await buildZip(keptEntries);
       const baseZipName = loadedFile.name.replace(/\.zip$/i, '');
       const rawOwnerName = customZipName || detectedSelfSender || baseZipName;
-      const safeOwnerName = rawOwnerName.replace(/[\\/:*?"<>|]+/g, '_').trim() || baseZipName;
+      const safeOwnerName = rawOwnerName
+        .replace(/[\u200E\u200F\uFEFF]+/g, '')
+        .replace(/[\\/:*?"<>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || baseZipName;
       convertedFileName = `${safeOwnerName}.zip`;
+      const hasZwjInZipName = /\u200D/.test(convertedFileName);
 
       // Update UI
       emptyState.classList.add('hidden');
@@ -1952,10 +1957,13 @@
         const contactAudioNote = removedContactAudioCount > 0
           ? ` • ${removedContactAudioCount} contact audio removed from ZIP (.txt untouched)`
           : '';
+        const zwjNote = hasZwjInZipName
+          ? ' • ⚠️ Compound emoji in ZIP name: Chrome/Edge may replace ZWJ with "_" when saving on Windows (use "Rename Sender" if your tool needs an exact match)'
+          : '';
         formatNotice.textContent = (lastFormatInfo.autoCorrected
           ? `⚠️ ${lastFormatInfo.reason}`
-          : `✓ ${lastFormatInfo.reason}`) + modeNote + linksNote + dedupeNote + contactAudioNote;
-        formatNotice.classList.toggle('warn', !!lastFormatInfo.autoCorrected || dedupedCount > 0);
+          : `✓ ${lastFormatInfo.reason}`) + modeNote + linksNote + dedupeNote + contactAudioNote + zwjNote;
+        formatNotice.classList.toggle('warn', !!lastFormatInfo.autoCorrected || dedupedCount > 0 || hasZwjInZipName);
         formatNotice.classList.remove('hidden');
       } else {
         formatNotice.classList.add('hidden');
